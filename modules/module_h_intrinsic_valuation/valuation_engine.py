@@ -1,0 +1,232 @@
+"""Module H: Intrinsic Valuation. A screening estimate, not a forecast or advice.
+
+Every assumption comes from the 'assumptions' argument (assumptions.json).
+Balance-sheet items are those at the latest annual year end.
+  DCF        equity = enterprise value - net debt - minority interest
+  EV/EBITDA  equity = multiple * EBITDA - net debt, matching how Module F
+             builds the historical multiple (which ignores minority interest)
+"""
+from __future__ import annotations
+
+from datetime import date
+from typing import Optional
+
+from shared.schemas import ModuleResult, utc_now
+
+from .dcf import run_dcf
+
+SCENARIOS = ("bear", "base", "bull")
+MULTIPLE_POINT = {"bear": "p25", "base": "median", "bull": "p75"}
+DISAGREEMENT = 1.5
+
+
+def _method(values: Optional[dict], reason: str = "", status: str = "unavailable",
+            **extra) -> dict:
+    if values is None or any(v is None or v <= 0 for v in values.values()):
+        if values is not None:
+            reason = "Implied value is zero or negative"
+        return {"value_per_share": None, "status": status, "reason": reason, **extra}
+    rounded = {k: round(v, 2) for k, v in values.items()}
+    return {"value_per_share": rounded["base"], **rounded, "status": "estimated", **extra}
+
+
+def value_company(processed: ModuleResult, fundamentals: ModuleResult,
+                  health: ModuleResult, history: ModuleResult,
+                  comparison: Optional[ModuleResult], assumptions: dict) -> ModuleResult:
+    """Run Module H."""
+    started = utc_now()
+    run_id = processed.execution_metadata.get("run_id")
+
+    def result(status: str, **kwargs) -> ModuleResult:
+        return ModuleResult(
+            module_id="H", status=status,
+            execution_metadata={"run_id": run_id, "started_at": started,
+                                "completed_at": utc_now()},
+            **kwargs)
+
+    if processed.status in ("failed", "skipped") or "metrics" not in processed.data:
+        return result("skipped", errors=["Module C did not provide any data"])
+
+    data = processed.data
+    metrics, market = data["metrics"], data["market_data"]
+    ticker = data["company"]["ticker"]
+    financial = data["company"].get("sector") == "Financial Services"
+    price = (market.get("current_price") or {}).get("value")
+    if price is None:
+        return result("failed", errors=["No current price"])
+    if data["financial_statements"]["currency"] != market["market_cap"]["unit"]:
+        return result("failed", errors=["Statements and share price use different currencies"])
+
+    period = max(metrics.get("net_income", {}).get("annual", {}), default=None)
+    if period is None:
+        return result("failed", errors=["No annual net income"])
+
+    def get(name: str) -> Optional[float]:
+        return metrics.get(name, {}).get("annual", {}).get(period, {}).get("value")
+
+    shares = (market.get("shares_outstanding") or {}).get("value") or get("diluted_shares")
+    if not shares:
+        return result("failed", errors=["No share count"])
+
+    warnings = ["Estimates depend on the assumptions shown; this is not advice"]
+    one_off = assumptions.get("one_off_gains", {}).get(ticker, {}).get(period, 0)
+    if one_off:
+        warnings.append(f"One-off gain of {one_off / 1e7:,.0f} Cr removed from earnings "
+                        "and EBITDA (no tax adjustment, so this is the most it can remove)")
+
+    income, revenue = get("net_income"), get("revenue")
+    eps = None if income is None else (income - one_off) / shares
+    ebit, depreciation = get("ebit"), get("depreciation_amortization")
+    ebitda = None if None in (ebit, depreciation) else ebit + abs(depreciation) - one_off
+
+    hist = history.data if history and history.data else {}
+    cash_name = hist.get("cash_definition", "cash_and_investments")
+    debt, cash = get("total_debt"), get(cash_name)
+    net_debt = None if None in (debt, cash) else debt - cash
+    strict = None if None in (debt, get("cash_and_equivalents")) else \
+        debt - get("cash_and_equivalents")
+
+    def multiples(key: str) -> Optional[dict]:
+        block = hist.get(key)
+        if not block or block.get("assessment") == "insufficient_data":
+            return None
+        return {s: block[MULTIPLE_POINT[s]] for s in SCENARIOS}
+
+    methods: dict[str, dict] = {}
+
+    pe = multiples("historical_pe")
+    if eps is None or eps <= 0:
+        methods["pe"] = _method(None, "No positive maintainable earnings", "not_applicable")
+    elif pe is None:
+        methods["pe"] = _method(None, "No usable P/E history")
+    else:
+        methods["pe"] = _method({s: eps * pe[s] for s in SCENARIOS},
+                                multiples=pe, maintainable_eps=round(eps, 2))
+
+    book = get("book_value")
+    pb = multiples("historical_pb")
+    methods["pb"] = (_method({s: book / shares * pb[s] for s in SCENARIOS}, multiples=pb)
+                     if pb and book and book > 0
+                     else _method(None, "No usable book value or P/B history"))
+
+    ev = multiples("historical_ev_ebitda")
+    if financial:
+        methods["ev_ebitda"] = _method(None, "Not used for financial companies",
+                                       "not_applicable")
+    elif ev is None or ebitda is None or ebitda <= 0 or net_debt is None:
+        methods["ev_ebitda"] = _method(None, "Missing EBITDA, net debt or history")
+    else:
+        methods["ev_ebitda"] = _method(
+            {s: (ev[s] * ebitda - net_debt) / shares for s in SCENARIOS}, multiples=ev)
+
+    sensitivity: dict = {}
+    equity, book_value = get("total_equity"), get("book_value")
+    if financial:
+        methods["dcf"] = _method(None, "Not used for financial companies", "not_applicable")
+    elif ebitda is None or not revenue or net_debt is None:
+        methods["dcf"] = _method(None, "Missing revenue, EBITDA or net debt")
+    else:
+        if None in (equity, book_value):
+            minority = 0.0
+            warnings.append("Minority interest unknown; DCF may be too high")
+        else:
+            minority = max(equity - book_value, 0.0)
+        days = (health.data or {}).get("working_capital", {})
+        parts = [days.get(f"{n}_days_of_sales", {}).get("value")
+                 for n in ("receivables", "inventory", "payables")]
+        if None in parts:
+            wc_ratio = 0.0
+            warnings.append("Working capital missing; its effect is ignored in the DCF")
+        else:
+            wc_ratio = (parts[0] + parts[1] - parts[2]) / 365
+        as_of = date.fromisoformat(market["price_as_of"])
+        elapsed = min(max((as_of - date.fromisoformat(period)).days / 365, 0.0), 1.0)
+        margin = ebitda / revenue
+
+        def dcf_value(scenario: str = "base", debt_used: float = net_debt, **change):
+            inputs = dict(
+                revenue=revenue, margin=margin, da_ratio=abs(depreciation) / revenue,
+                wc_ratio=wc_ratio, elapsed=elapsed,
+                growth=assumptions["growth"][scenario],
+                wacc=assumptions["wacc"][scenario],
+                terminal_growth=assumptions["terminal_growth"][scenario],
+                tax_rate=assumptions["tax_rate"],
+                capex_start=assumptions["capex_start"],
+                capex_end=assumptions["capex_end"])
+            inputs.update(change)
+            run = run_dcf(**inputs)
+            return (run["enterprise_value"] - debt_used - minority) / shares, run
+
+        base_run = dcf_value()[1]
+        methods["dcf"] = _method(
+            {s: dcf_value(s)[0] for s in SCENARIOS},
+            terminal_share=base_run["terminal_share"], ebitda_margin=round(margin, 4))
+        sensitivity["wacc_vs_terminal_growth"] = {
+            f"{w:.0%}": {f"{g:.0%}": round(dcf_value(wacc=w, terminal_growth=g)[0])
+                         for g in assumptions["terminal_growth"].values()}
+            for w in assumptions["wacc"].values()}
+        sensitivity["year5_capex"] = {
+            f"{c:.0%}": round(dcf_value(capex_end=c)[0]) for c in (0.07, 0.08, 0.09, 0.10, 0.11)}
+        if strict is not None:
+            sensitivity["strict_net_debt"] = round(dcf_value(debt_used=strict)[0])
+        operating = get("operating_income")
+        if operating is not None:
+            sensitivity["operating_profit_only"] = round(
+                dcf_value(margin=(operating + abs(depreciation)) / revenue)[0])
+            warnings.append("The agreed EBITDA margin includes other income; the DCF "
+                            "without it is shown under sensitivity")
+        if base_run["terminal_share"] and base_run["terminal_share"] > 0.75:
+            warnings.append(f"{base_run['terminal_share']:.0%} of the DCF value comes "
+                            "from the period after year 5")
+
+    growth = (fundamentals.data or {}).get("profit_analysis", {}).get(
+        "cagr_3y", {}).get("value")
+    if eps and eps > 0 and growth and growth > 0:
+        methods["peg"] = {"value_per_share": None, "status": "screening_only",
+                          "ratio": round(price / eps / growth, 2),
+                          "reason": "P/E divided by 3-year profit growth"}
+    else:
+        methods["peg"] = _method(None, "Needs positive earnings and growth",
+                                 "not_applicable")
+
+    weights = assumptions["weights_financial" if financial else "weights"]
+    used = {n: w for n, w in weights.items() if methods[n]["value_per_share"]}
+    total = sum(used.values())
+    used = {n: round(w / total, 3) for n, w in used.items()} if total else {}
+    if not used:
+        return result("failed", errors=["No valuation method could run"],
+                      data={"method_results": methods}, warnings=warnings)
+    for name in set(weights) - set(used):
+        warnings.append(f"{name} unavailable: {methods[name]['reason']}")
+
+    blended = {s: round(sum(methods[n][s] * w for n, w in used.items()), 2)
+               for s in SCENARIOS}
+    bases = [methods[n]["base"] for n in used]
+    if max(bases) > DISAGREEMENT * min(bases):
+        warnings.append(f"Methods disagree widely ({min(bases):,.0f} to {max(bases):,.0f} "
+                        "per share); treat the blended value with caution")
+
+    cross_checks = {}
+    peers = comparison.data if comparison and comparison.data else {}
+    middle = peers.get("same_industry_statistics", {}).get("median_pe")
+    if middle and eps and eps > 0:
+        cross_checks["same_industry_peer_pe"] = {"multiple": middle,
+                                                 "value_per_share": round(eps * middle, 2)}
+
+    low, high = min(blended.values()), max(blended.values())
+    out = {
+        "current_price": price,
+        "method_results": methods,
+        "scenarios": {f"{s}_value": blended[s] for s in SCENARIOS},
+        "final_valuation": {
+            "fair_value_low": low, "fair_value_mid": blended["base"],
+            "fair_value_high": high,
+            "margin_of_safety": round((blended["base"] - price) / blended["base"] * 100, 1),
+        },
+        "assumptions": assumptions, "method_weights": used,
+        "sensitivity": sensitivity, "cross_checks": cross_checks,
+        "financial_period": period, "warnings": warnings,
+        "coverage": {"available": len(used), "planned": len(weights)},
+    }
+    return result("completed" if len(used) == len(weights) else "partial", data=out,
+                  warnings=warnings, input_coverage=out["coverage"])
