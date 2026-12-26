@@ -105,3 +105,17 @@ def test_no_inventory_line_counts_as_zero_only_for_service_sectors():
         health = analyze_financial_health(
             process_data(registry, ModuleResult("B", "completed", data=raw)))
         assert (health.data["liquidity"]["quick_ratio"]["value"] is not None) is available
+
+
+def test_bank_filing_respects_availability_date_and_recency():
+    from modules.module_e_financial_health.financial_health import _bank_health
+
+    filing = {"filed_on": "2026-11-03", "source": "SEC filing", "basis": "Consolidated",
+              "cet1_percent": 14, "cet1_requirement_percent": 11.5,
+              "lcr_percent": 113, "lcr_requirement_percent": 100}
+    filings = {"2026-09-30": filing}
+    assert _bank_health(filings, "2026-11-02") == {}
+    assert _bank_health(filings, "2027-04-01") == {}
+    bank = _bank_health(filings, "2026-12-24")
+    assert bank["cet1_buffer_pp"] == 2.5 and bank["lcr_buffer_pp"] == 13
+    assert bank["net_charge_off_percent"] is None

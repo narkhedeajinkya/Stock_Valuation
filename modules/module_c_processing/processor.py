@@ -16,7 +16,7 @@ from shared.metric_definitions import (NOT_FOR_FINANCIALS, REQUIRED, STATEMENTS,
 from shared.schemas import ModuleResult, utc_now
 
 from .currency import already_in_price_currency, convert_statements, daily_rates
-from .normalizer import normalize_prices, normalize_statement
+from .normalizer import normalize_prices, normalize_statement, price_ranges
 from .validator import (check_balance_sheet, check_free_cash_flow, check_gaps,
                         check_price_age, drop_bad_operating_income)
 
@@ -240,6 +240,7 @@ def process_data(registry: ModuleResult, acquired: ModuleResult,
         return result("failed", errors=["No usable prices or statements"],
                       warnings=warnings)
 
+    market["price_ranges"] = price_ranges(raw.get("full_price_history"), prices)
     data = {
         "company": company,
         "market_data": market,

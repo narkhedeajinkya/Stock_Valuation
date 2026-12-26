@@ -170,7 +170,42 @@ Use `None` for unavailable numeric values. Do not use `0` to mean missing.
 Accept the stock selected by the user, validate its identity and establish the analysis configuration.
 
 ### Inputs
-**Required:** stock symbol, exchange (`NSE` or `BSE`).  
+Run from the repository root after installing dependencies with `python -m pip install -r requirements.txt`.
+
+```sh
+python main.py AAPL NASDAQ
+python main.py JPM NYSE
+python main.py BRK.B NYSE
+python main.py RELIANCE NSE
+```
+
+Every run writes a detailed report and a concise report (`_concise` suffix)
+to `reports/`, both as HTML and JSON. The concise report compares the price
+with model fair value and shows dated 52-week and all-time intraday extremes.
+All-time coverage is limited to the full history Yahoo Finance returns.
+US runs default to USD and
+Indian runs to INR when Yahoo does not supply a currency. Add peers using Yahoo
+symbols in `peers.json`. Unsuffixed US peers can span NYSE and NASDAQ. Historical
+valuation assumes a 90-day publication delay for US annual statements and 60 days
+for Indian annual statements.
+
+`assumptions.json` starts with shared `defaults`. Add a ticker to `stocks`
+only when you have evidence for a company-specific input. Use its Yahoo ticker,
+such as `AAPL` or `RELIANCE.NS`, and put only the changed inputs in
+`overrides`. Growth, discount rate and terminal growth use the same
+`bear`, `base`, `bull` order throughout. Individual scenario overrides inherit
+the remaining defaults. Keep source links and rationale in `references` with
+the same assumption keys. Keep `filing_reviews` and `one_off_gains` under the
+same ticker, keyed by the provider's annual period. Bank health for BAC, C, JPM,
+and WFC selects the newest available 10-Q or 10-K through SEC EDGAR. When EDGAR's
+document server is unavailable, it can use the same filing from the issuer's
+investor-relations site. BAC's live reports also check its same-quarter Pillar 3
+liquidity disclosure. Reports identify the source and leave missing ratios
+unavailable. Set `SEC_USER_AGENT` to your application name and contact email for
+SEC requests. When capex overrides are
+absent, the model estimates them from the company's own financial history.
+
+**Required:** stock symbol and exchange (`NSE`, `BSE`, `NYSE`, or `NASDAQ`).
 **Optional:** company name, analysis period, consolidated/standalone preference, valuation date, currency, peer tickers, requested analysis sections.
 
 Example:
@@ -188,7 +223,7 @@ Example:
 
 ### Processing
 1. Validate symbol and exchange.
-2. Normalize ticker (`RELIANCE.NS` for NSE, `RELIANCE.BO` for BSE).
+2. Normalize the Yahoo ticker (`RELIANCE.NS` for NSE, `RELIANCE.BO` for BSE, and unsuffixed symbols for NYSE and NASDAQ). For US share classes, `BRK.B` becomes `BRK-B`.
 3. Create the yfinance ticker identifier.
 4. Retrieve/confirm company identity where available.
 5. Capture sector and industry metadata where available.

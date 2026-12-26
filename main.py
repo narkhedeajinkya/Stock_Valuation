@@ -160,6 +160,9 @@ def show_valuation(data) -> None:
             print(f"    {rate:<6}" + "".join(f"{g}: {v:>6,}   " for g, v in row.items()))
         print("  DCF per share by year-5 capex: " + ", ".join(
             f"{k}: {v:,}" for k, v in data["sensitivity"]["year5_capex"].items()))
+        if data["sensitivity"].get("terminal_roic"):
+            print("  DCF per share by terminal return on invested capital: " + ", ".join(
+                f"{rate}: {value:,.2f}" for rate, value in data["sensitivity"]["terminal_roic"].items()))
         for key in ("strict_net_debt", "operating_profit_only"):
             if key in data["sensitivity"]:
                 print(f"  DCF with {key}: {data['sensitivity'][key]:,}")
@@ -194,6 +197,15 @@ def show_scores(data) -> None:
         print(f"  {group}: {parts}")
     print(f"\n  RESULT: {data['final_classification']} "
           f"(confidence: {data['data_confidence']})")
+    ranges = data.get("valuation_range", {})
+    for label, low, high in (
+        ("Blended scenario range per share", "scenario_low", "scenario_high"),
+        ("Base estimates across weighted methods per share", "method_base_low", "method_base_high"),
+    ):
+        if ranges.get(low) is not None and ranges.get(high) is not None:
+            print(f"  {label}: {ranges[low]:,.2f} to {ranges[high]:,.2f}")
+    for line in data.get("confidence_drivers", []):
+        print(f"  Confidence factor: {line}")
     for line in data["reasoning"]:
         print(f"  - {line}")
     print(f"  Strengths: {', '.join(data['strengths']) or 'none'}")
@@ -261,7 +273,7 @@ def show_run(run) -> None:
 
 def main() -> int:
     if len(sys.argv) != 3:
-        print("Usage: python main.py SYMBOL NSE|BSE")
+        print("Usage: python main.py SYMBOL NSE|BSE|NYSE|NASDAQ")
         return 2
 
     services = Services(get_company_info, make_ticker, PEERS_FILE, ASSUMPTIONS_FILE,

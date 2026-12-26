@@ -83,6 +83,33 @@ def test_full_run(tmp_path):
     assert run.data["final_report"]["generated_artifacts"]["html_path"]
 
 
+@pytest.mark.parametrize("exchange,code,peer_code", [
+    ("NYSE", "NYQ", "NMS"), ("NASDAQ", "NMS", "NYQ"),
+])
+def test_us_report_with_cross_exchange_peer(tmp_path, exchange, code, peer_code):
+    base = services(tmp_path)
+    base.peers_file.write_text(json.dumps({"T": ["P"]}))
+    info = {key: value for key, value in FakeTicker.info.items()
+            if key not in ("currency", "financialCurrency")}
+    base.lookup = lambda ticker: {**info, "exchange": code if ticker == "T" else peer_code}
+
+    class USTicker(FakeTicker):
+        def __init__(self, ticker):
+            self.info = base.lookup(ticker)
+
+    base.ticker_factory = USTicker
+    run = run_analysis("T", exchange, base)
+    results = run.data["results"]
+    assert run.data["ticker"] == "T"
+    assert results["C"].data["market_data"]["current_price"]["unit"] == "USD_PER_SHARE"
+    assert any("90-day publication" in note for note in results["F"].warnings)
+    assert [company["ticker"] for company in results["G"].data["companies"]] == ["T", "P"]
+    files = run.data["final_report"]["generated_artifacts"]
+    page = orchestrator.Path(files["html_path"]).read_text(encoding="utf-8")
+    assert "USD_PER_SHARE" in page and " Cr" not in page
+    assert orchestrator.Path(files["json_path"]).is_file()
+
+
 @pytest.mark.parametrize("name, module", [
     ("analyze_fundamentals", "D"), ("analyze_financial_health", "E"),
     ("analyze_historical_valuation", "F"), ("compare_peers", "G"),

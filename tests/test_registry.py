@@ -13,13 +13,16 @@ INFO = {"longName": "Reliance Industries Limited", "sector": "Energy",
     ("500325", "BSE", "500325.BO"),
     ("M&M", "NSE", "M&M.NS"),
     ("BAJAJ-AUTO", "NSE", "BAJAJ-AUTO.NS"),
+    (" aapl ", "nasdaq", "AAPL"),
+    ("BRK.B", "NYSE", "BRK-B"),
+    ("BRK-B", "NYSE", "BRK-B"),
 ])
 def test_normalize(symbol, exchange, expected):
     assert normalize_ticker(symbol, exchange) == expected
 
 
 @pytest.mark.parametrize("symbol,exchange", [
-    ("", "NSE"), ("REL IANCE", "NSE"), ("RELIANCE", "NYSE"),
+    ("", "NSE"), ("REL IANCE", "NSE"), ("RELIANCE", "LSE"), ("RELIANCE.NS", "NYSE"),
     ("RELIANCE.BO", "NSE"), ("500325", "NSE"),
 ])
 def test_invalid_symbol_or_exchange(symbol, exchange):
@@ -41,6 +44,14 @@ def test_completed():
     assert result.data["company"]["ticker"] == "RELIANCE.NS"
     assert result.data["company"]["sector"] == "Energy"
     assert result.data["run_id"] == result.execution_metadata["run_id"]
+
+
+def test_us_exchange_validation_and_currency():
+    lookup = lambda _: {**INFO, "exchange": "NMS"}
+    result = register_stock(StockRequest("AAPL", "NASDAQ"), lookup)
+    assert result.status == "completed"
+    assert result.data["analysis_config"]["currency"] == "USD"
+    assert register_stock(StockRequest("AAPL", "NYSE"), lookup).status == "failed"
 
 
 def test_lookup_failure_is_partial():

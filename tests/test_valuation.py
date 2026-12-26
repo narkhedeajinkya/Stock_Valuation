@@ -18,6 +18,21 @@ def test_dcf_by_hand():
     assert run["enterprise_value"] == pytest.approx(100)
 
 
+def test_terminal_growth_requires_net_reinvestment():
+    inputs = dict(revenue=100, margin=0.2, da_ratio=0, wc_ratio=0, growth=0,
+                  wacc=0.10, terminal_growth=0.03, tax_rate=0.25,
+                  capex_start=0, capex_end=0)
+    run = run_dcf(**inputs, terminal_roic=0.20)
+    terminal_flow = 100 * 1.03 * 0.2 * 0.75 * (1 - 0.03 / 0.20)
+    assert run["terminal_reinvestment_rate"] == pytest.approx(0.15)
+    assert run["terminal_cash_flow"] == pytest.approx(terminal_flow)
+    assert run["enterprise_value"] == pytest.approx(
+        sum(15 / 1.10**year for year in range(1, 6)) + terminal_flow / 0.07 / 1.10**5)
+    assert run["enterprise_value"] < run_dcf(**inputs)["enterprise_value"]
+    with pytest.raises(ValueError, match="Terminal ROIC"):
+        run_dcf(**inputs, terminal_roic=0.03)
+
+
 def test_dcf_rejects_growth_above_discount_rate():
     with pytest.raises(ValueError):
         run_dcf(100, 0.1, 0, 0, 0, 0.05, 0.06, 0, 0, 0)
@@ -111,6 +126,18 @@ def test_stock_entry_overrides_defaults():
     assert any("typo" in w for w in result.warnings)
 
 
+def test_filing_review_checks_components_and_period():
+    from modules.module_h_intrinsic_valuation.valuation_engine import _filing_review
+
+    args = (ASSUMPTIONS, "AAPL", "2026-09-30", "USD")
+    verified = _filing_review(*args, 158063e6, 13423e6)
+    assert verified["ebitda_check"] == "matched_filing_components"
+    assert verified["operating_ebitda_usd_millions"] == 171486
+    assert "could not be verified" in verified["interest_expense_disclosure"]
+    assert _filing_review(*args, 158063e6, None)["ebitda_check"] == "components_missing_or_different"
+    assert not _filing_review(ASSUMPTIONS, "AAPL", "2027-09-30", "USD", 158063e6, 13423e6)
+
+
 def test_no_capex_history_means_no_dcf():
     methods = run(capital_expenditure=None).data["method_results"]
     assert methods["dcf"]["reason"] == "No capital spending history"
@@ -127,4 +154,6 @@ def test_reliance_keeps_its_agreed_assumptions():
     values, sources, warnings = resolve(ASSUMPTIONS, "RELIANCE.NS", {}, 0.05)
     assert (values["capex_start"], values["capex_end"]) == (0.11, 0.09)
     assert values["growth"]["base"] == 0.08 and values["wacc"]["base"] == 0.12
-    assert sources["growth"] == "stock_specific" and not warnings
+    assert sources["growth"] == "default" and sources["capex_start"] == "stock_specific"
+    assert ASSUMPTIONS["stocks"]["RELIANCE.NS"]["one_off_gains"]["2026-03-31"] == 89_240_000_000
+    assert len(warnings) == 1

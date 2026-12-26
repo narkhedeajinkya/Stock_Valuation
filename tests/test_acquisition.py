@@ -94,6 +94,16 @@ def test_retry_recovers():
     assert status_of(result, "income_statement_annual")["attempts"] == 2
 
 
+def test_max_history_is_separate_from_analysis_window():
+    ticker = FakeTicker()
+    run(ticker, categories=["historical_prices", "full_price_history"])
+    assert [call["period"] for call in ticker.calls] == ["5y", "max"]
+    ticker = FakeTicker()
+    run(ticker, StockRequest("X", "NSE", analysis_period="max"),
+        categories=["historical_prices", "full_price_history"])
+    assert [call["period"] for call in ticker.calls] == ["max"]
+
+
 def test_valuation_date_limits_prices():
     ticker = FakeTicker()
     run(ticker, StockRequest("X", "NSE", valuation_date="2025-01-02"),

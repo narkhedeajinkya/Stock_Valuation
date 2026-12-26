@@ -10,6 +10,7 @@ Conventions, all measured at the latest annual balance-sheet date:
 from __future__ import annotations
 
 from datetime import date
+from math import isfinite
 from typing import Optional
 
 from helpers.data_recovery.recovery_engine import make_metric
@@ -89,7 +90,43 @@ def _positive_years(series: dict) -> dict:
     return {"positive": sum(v > 0 for v in values), "of": len(values)}
 
 
-def analyze_financial_health(processed: ModuleResult) -> ModuleResult:
+BANK_FILING_MAX_AGE_DAYS = 180
+
+
+def _bank_health(filings: dict, as_of: str) -> dict:
+    eligible = [period for period, filing in filings.items() if filing["filed_on"] <= as_of]
+    if not eligible:
+        return {}
+    period = max(eligible)
+    if (date.fromisoformat(as_of) - date.fromisoformat(period)).days > BANK_FILING_MAX_AGE_DAYS:
+        return {}
+    filing = filings[period]
+
+    def number(key: str) -> Optional[float]:
+        value = filing.get(key)
+        return value if type(value) in (int, float) and isfinite(value) else None
+
+    def buffer(actual: str, required: str) -> Optional[float]:
+        value, threshold = number(actual), number(required)
+        return round(value - threshold, 2) if None not in (value, threshold) else None
+
+    return {
+        "period": period, "filed_on": filing["filed_on"], "source": filing["source"],
+        "basis": filing["basis"],
+        **{key: filing[key] for key in ("form", "retrieved_from", "liquidity_source") if key in filing},
+        "cet1_percent": number("cet1_percent"),
+        "cet1_requirement_percent": number("cet1_requirement_percent"),
+        "cet1_buffer_pp": buffer("cet1_percent", "cet1_requirement_percent"),
+        "lcr_percent": number("lcr_percent"),
+        "lcr_requirement_percent": number("lcr_requirement_percent"),
+        "lcr_buffer_pp": buffer("lcr_percent", "lcr_requirement_percent"),
+        "net_charge_off_percent": number("net_charge_off_percent"),
+        "rotce_percent": number("rotce_percent"),
+    }
+
+
+def analyze_financial_health(processed: ModuleResult, bank_filings: Optional[dict] = None,
+                             *, bank_as_of: Optional[str] = None) -> ModuleResult:
     """Run Module E on the result of Module C."""
     started = utc_now()
     run_id = processed.execution_metadata.get("run_id")
@@ -213,10 +250,13 @@ def analyze_financial_health(processed: ModuleResult) -> ModuleResult:
     for name, metric in core.items():
         if metric["value"] is None:
             warnings.append(f"{name} unavailable: {(metric['notes'] or ['missing'])[0]}")
-    if financial:
-        warnings.append("Financial company: only returns and operating cash flow are "
-                        "assessed; asset quality and capital adequacy are not covered")
-    elif adjusted["value"] is None:
+    as_of = (bank_as_of or processed.data.get("market_data", {}).get("price_as_of")
+             or date.today().isoformat())
+    bank = _bank_health(bank_filings, as_of) if financial and bank_filings else {}
+    if financial and not bank:
+        warnings.append("Financial company: no recent bank filing supplied; "
+                        "capital, liquidity and credit quality could not be scored")
+    elif not financial and adjusted["value"] is None:
         warnings.append(f"Adjusted net debt unavailable: {adjusted['notes'][0]}")
 
     available = sum(metric["value"] is not None for metric in core.values())
@@ -224,5 +264,7 @@ def analyze_financial_health(processed: ModuleResult) -> ModuleResult:
     data = {"debt_analysis": debt_analysis, "returns": returns, "liquidity": liquidity,
             "cash_flow": cash_flow, "working_capital": working_capital,
             "warnings": warnings, "coverage": coverage}
+    if bank:
+        data["bank_health"] = bank
     return result("completed" if available == len(core) else "partial", data=data,
                   warnings=warnings, input_coverage=coverage)

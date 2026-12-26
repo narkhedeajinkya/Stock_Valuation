@@ -1,2 +1,5 @@
 yfinance==1.9.0
+pandas>=1.5,<4
+lxml>=4.9
+pypdf>=5,<7
 pytest

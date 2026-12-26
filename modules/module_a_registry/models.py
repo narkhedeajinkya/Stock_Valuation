@@ -14,7 +14,7 @@ class StockRequest:
     analysis_period: str = "5y"
     financial_basis: str = "consolidated"
     valuation_date: Optional[str] = None  # YYYY-MM-DD
-    currency: str = "INR"
+    currency: Optional[str] = None
     peer_tickers: tuple[str, ...] = ()
     requested_sections: tuple[str, ...] = ()
 

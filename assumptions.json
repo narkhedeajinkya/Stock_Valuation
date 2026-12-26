@@ -1,20 +1,122 @@
 {
-  "growth": {"bear": 0.05, "base": 0.08, "bull": 0.10},
-  "wacc": {"bear": 0.13, "base": 0.12, "bull": 0.11},
-  "terminal_growth": {"bear": 0.04, "base": 0.05, "bull": 0.06},
-  "tax_rate": 0.25,
-  "weights": {"dcf": 0.4, "pe": 0.3, "ev_ebitda": 0.3},
-  "weights_financial": {"pe": 0.5, "pb": 0.5},
-  "stocks": {
-    "RELIANCE.NS": {
-      "growth": {"bear": 0.05, "base": 0.08, "bull": 0.10},
-      "wacc": {"bear": 0.13, "base": 0.12, "bull": 0.11},
-      "terminal_growth": {"bear": 0.04, "base": 0.05, "bull": 0.06},
-      "capex_start": 0.11,
-      "capex_end": 0.09
+  "defaults": {
+    "growth": {
+      "bear": 0.05,
+      "base": 0.08,
+      "bull": 0.1
+    },
+    "wacc": {
+      "bear": 0.13,
+      "base": 0.12,
+      "bull": 0.11
+    },
+    "terminal_growth": {
+      "bear": 0.04,
+      "base": 0.05,
+      "bull": 0.06
+    },
+    "tax_rate": 0.25,
+    "weights": {
+      "dcf": 0.4,
+      "pe": 0.3,
+      "ev_ebitda": 0.3
+    },
+    "weights_financial": {
+      "pe": 0.5,
+      "pb": 0.5
     }
   },
-  "one_off_gains": {
-    "RELIANCE.NS": {"2026-03-31": 89240000000}
+  "stocks": {
+    "AAPL": {
+      "overrides": {
+        "growth": {
+          "bear": 0.04,
+          "base": 0.07,
+          "bull": 0.1
+        },
+        "wacc": {
+          "bear": 0.11,
+          "base": 0.1,
+          "bull": 0.09
+        },
+        "terminal_growth": {
+          "bear": 0.02,
+          "base": 0.03,
+          "bull": 0.04
+        },
+        "tax_rate": 0.18,
+        "capex_start": 0.024,
+        "capex_end": 0.028,
+        "terminal_roic": 0.2
+      },
+      "references": {
+        "growth": {
+          "source": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000026/aapl-20260926.htm",
+          "rationale": "Five-year scenario judgment. FY2024\u2013FY2026 sales rose from $391.035bn to $478.834bn (~10.7% CAGR); the 7% base assumes slower growth from the larger FY2026 base. Apple provided the historical sales figures."
+        },
+        "wacc": {
+          "source": "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/TextView?type=daily_treasury_yield_curve&field_tdr_date_value_month=202612",
+          "rationale": "Rounded discount-rate proxy as of December 24, 2026: 5.04% US ten-year par yield plus assumed 6/5/4 percentage-point risk add-ons. This is a scenario assumption rather than an estimated beta-based WACC; the run's market equity is much larger than FY2026 term debt."
+        },
+        "terminal_growth": {
+          "source": "https://www.federalreserve.gov/monetarypolicy/fomcprojtabl20261209.htm",
+          "rationale": "2%/3%/4% nominal scenarios. The December 2026 Fed medians of 2.2% longer-run real GDP growth and 2.0% PCE inflation imply about 4.2% nominal growth as a benchmark; the 3% base allows for mature-company growth."
+        },
+        "tax_rate": {
+          "source": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000026/aapl-20260926.htm",
+          "rationale": "18% normalized assumption anchored to Note 8 effective rates of 17.0% for FY2026 and 15.6% for FY2025. FY2024's 24.1% included a $10.246bn State Aid Decision impact."
+        },
+        "capex_start": {
+          "source": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000026/aapl-20260926.htm",
+          "rationale": "FY2024\u2013FY2026 cash purchases of property, plant and equipment divided by total sales over the same three years (2.43%), rounded to 2.4%."
+        },
+        "capex_end": {
+          "source": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000026/aapl-20260926.htm",
+          "rationale": "Year-five reinvestment assumption of 2.8% of sales, anchored to FY2026 depreciation and amortization of $13.423bn on sales of $478.834bn."
+        },
+        "terminal_roic": {
+          "source": "https://pages.stern.nyu.edu/~adamodar/New_Home_Page/littlebook/terminalvalue.htm",
+          "rationale": "Stable-growth net reinvestment as a share of after-tax operating profit equals terminal growth divided by terminal ROIC. The model assumes a 20% mature incremental return, below the run's FY2026 ROCE as a conservative fade in profitability on new capital. This is a judgment rather than an Apple disclosure. The report also tests 15% and 25%."
+        }
+      },
+      "filing_reviews": {
+        "2026-09-30": {
+          "filing_period": "2026-09-26",
+          "currency": "USD",
+          "source": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000026/aapl-20260926.htm",
+          "operating_income_usd_millions": 158063,
+          "depreciation_amortization_usd_millions": 13423,
+          "interest_expense_disclosure": "The FY2026 10-K combines non-operating items and gives debt rates and interest-rate sensitivity. A standalone annual interest expense could not be verified.",
+          "historical_interest_expense_usd_millions": 3933,
+          "historical_interest_period": "2023-09-30",
+          "historical_interest_source": "https://www.sec.gov/Archives/edgar/data/320193/000032019323000106/aapl-20230930.htm"
+        }
+      }
+    },
+    "JPM": {
+      "overrides": {},
+      "bank_filings": {
+        "2026-09-30": {
+          "filed_on": "2026-11-03",
+          "source": "https://www.sec.gov/Archives/edgar/data/19617/000162828026069523/jpm-20260930.htm",
+          "cet1_percent": 14.0,
+          "cet1_requirement_percent": 11.5,
+          "lcr_percent": 113.0,
+          "lcr_requirement_percent": 100.0,
+          "net_charge_off_percent": 0.59,
+          "rotce_percent": 20.0,
+          "basis": "JPMorgan Chase & Co. consolidated. Period-end standardized CET1, quarterly average firm LCR, and annualized third-quarter net charge-offs and ROTCE. ROTCE is a non-GAAP measure."
+        }
+      }
+    },
+    "RELIANCE.NS": {
+      "overrides": {
+        "capex_start": 0.11,
+        "capex_end": 0.09
+      },
+      "one_off_gains": {
+        "2026-03-31": 89240000000
+      }
+    }
   }
 }
