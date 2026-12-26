@@ -86,7 +86,33 @@ def build_report(registry: ModuleResult, results: dict) -> dict:
             "analysis_date": date.today().isoformat()},
         "sections": sections,
         "generated_artifacts": {"pdf_path": None, "excel_path": None,
-                                "json_path": None, "html_path": None},
+                                "json_path": None, "html_path": None,
+                                "concise_json_path": None, "concise_html_path": None},
+    }
+
+
+def build_concise_report(report: dict) -> dict:
+    sections = report["sections"]
+    overview = sections["company_overview"]["data"]
+    company = overview.get("company", {})
+    market = overview.get("market_data", {})
+    final = sections["final_assessment"]["data"]
+    price = market.get("current_price") or {}
+    return {
+        "report_metadata": {**report["report_metadata"], "exchange": company.get("exchange")},
+        "price_as_of": market.get("price_as_of"),
+        "current_price": price.get("value"),
+        "price_unit": price.get("unit"),
+        "price_signal": final.get("price_signal", "unavailable"),
+        "analysis_classification": final.get("final_classification"),
+        "confidence": final.get("data_confidence"),
+        "bank_health_score": (final.get("scores", {}).get("financial_health")
+                              if final.get("bank_health_scoring") else None),
+        "estimated_fair_value": final.get("estimated_fair_value"),
+        "margin_of_safety_percent": final.get("margin_of_safety"),
+        "price_ranges": market.get("price_ranges", {}),
+        "price_history_basis": "Yahoo Finance daily intraday prices, split-adjusted and "
+                               "without dividend adjustments. All-time means the history Yahoo returned.",
     }
 
 
@@ -103,7 +129,7 @@ def _text(value: Any, unit: str | None = None) -> str:
     if isinstance(value, bool):
         return "yes" if value else "no"
     if isinstance(value, (int, float)):
-        if unit == "INR" or (unit is None and abs(value) >= 1e7):
+        if unit == "INR":
             return f"{value / 1e7:,.0f} Cr"
         shown = f"{value:,}" if isinstance(value, int) else f"{value:,.2f}"
         return shown + (f" {escape(unit)}" if unit else "")
@@ -193,13 +219,26 @@ def _summary(sections: dict) -> str:
                 "did not produce a result.</p></div>")
     scores = _table(["score", "out of 100"],
                     [[escape(_title(k)), _text(v)] for k, v in final["scores"].items()])
+    market = sections["company_overview"]["data"].get("market_data", {})
+    price_unit = (market.get("current_price") or {}).get("unit")
     reasons = "".join(f"<li>{escape(r)}</li>" for r in final["reasoning"])
+    confidence = "".join(f"<li>{escape(r)}</li>" for r in final.get("confidence_drivers", []))
+    confidence_section = f"<h3>What drives confidence</h3><ul>{confidence}</ul>" if confidence else ""
+    ranges = final.get("valuation_range", {})
+    range_section = ""
+    for label, low, high in (
+        ("Blended scenario range", "scenario_low", "scenario_high"),
+        ("Base estimates across weighted methods", "method_base_low", "method_base_high"),
+    ):
+        if ranges.get(low) is not None and ranges.get(high) is not None:
+            range_section += (f"<p>{label}: {_text(ranges[low], price_unit)} to "
+                              f"{_text(ranges[high], price_unit)}</p>")
     return (f'<div class="box"><h2>{escape(_title(final["final_classification"]))} '
             f'&middot; confidence: {escape(final["data_confidence"])}</h2>'
-            f'<p>Current price: {_text(final.get("current_price"))} | '
-            f'Estimated fair value: {_text(final.get("estimated_fair_value"))} | '
+            f'<p>Current price: {_text(final.get("current_price"), price_unit)} | '
+            f'Estimated fair value: {_text(final.get("estimated_fair_value"), price_unit)} | '
             f'Margin of safety %: {_text(final.get("margin_of_safety"))}</p>'
-            f"<ul>{reasons}</ul>{scores}<p>Higher risk score means higher risk.</p></div>")
+            f"{range_section}<ul>{reasons}</ul>{confidence_section}{scores}<p>Higher risk score means higher risk.</p></div>")
 
 
 CSS = """body{font-family:system-ui,sans-serif;max-width:960px;margin:auto;padding:16px;
@@ -210,6 +249,54 @@ th{background:#f0f0f0}.scroll{overflow-x:auto}.na{color:#888}
 .box{border:2px solid #444;border-radius:6px;padding:0 16px}
 .warn{background:#fff6dc;border-left:4px solid #d9a400;padding:6px 12px}
 h2{border-bottom:1px solid #ddd;padding-bottom:4px}"""
+
+
+def _html_page(title: str, body: str) -> str:
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            f"<title>{escape(title)}</title><style>{CSS}</style></head>"
+            f"<body>{body}</body></html>")
+
+
+def render_concise_html(summary: dict) -> str:
+    meta = summary["report_metadata"]
+    name = meta.get("company_name") or meta.get("ticker") or "Unknown company"
+    unit = summary["price_unit"]
+    signal = {
+        "potentially_undervalued": "Potentially cheap",
+        "potentially_overvalued": "Potentially expensive",
+        "fairly_valued": "Near estimated fair value",
+    }.get(summary["price_signal"], "Valuation unavailable")
+    rows = []
+    for key, label in (("all_time", "All-time"), ("last_52_weeks", "52-week")):
+        window = summary["price_ranges"].get(key, {})
+        for end in ("high", "low"):
+            point = window.get(end, {})
+            rows.append([f"{label} {end}", _text(point.get("price"), unit),
+                         _text(point.get("date"))])
+    coverage = summary["price_ranges"].get("all_time", {})
+    window = ""
+    if coverage:
+        window = (f" Provider history runs from {escape(coverage['from'])} "
+                  f"through {escape(coverage['through'])}.")
+    classification = summary["analysis_classification"]
+    note = ""
+    if classification in ("potential_value_trap", "insufficient_evidence") and summary["price_signal"] != "unavailable":
+        note = f"<p>Broader assessment: {escape(_title(classification))}.</p>"
+    if summary.get("bank_health_score") is not None:
+        note += f"<p>Bank financial health: {_text(summary['bank_health_score'])}/100.</p>"
+    body = (
+        f"<h1>{escape(name)}</h1><p>{_text(meta.get('ticker'))} | {_text(meta.get('exchange'))}</p>"
+        f"<div class='box'><h2>{signal}</h2>"
+        f"<p>Current price: {_text(summary['current_price'], unit)} "
+        f"(as of {_text(summary['price_as_of'])})</p>"
+        f"<p>Estimated fair value: {_text(summary['estimated_fair_value'], unit)} | "
+        f"Margin of safety (%): {_text(summary['margin_of_safety_percent'])} | "
+        f"Confidence: {_text(summary['confidence'])}</p>{note}</div>"
+        f"<h2>Price history</h2>{_table(['range', 'price', 'date'], rows)}"
+        f"<p>{escape(summary['price_history_basis'])}{window}</p>"
+    )
+    return _html_page(f"{name} concise stock report", body)
 
 
 def render_html(report: dict) -> str:
@@ -235,10 +322,7 @@ def render_html(report: dict) -> str:
             parts.append("<p>This section is unavailable.</p>")
         if metrics is not None:
             parts.append("<h3>Latest annual figures</h3>" + _metrics_table(metrics))
-    return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f"<title>{escape(name)} valuation report</title><style>{CSS}</style></head>"
-            f"<body>{''.join(parts)}</body></html>")
+    return _html_page(f"{name} valuation report", "".join(parts))
 
 
 def generate_report(registry: ModuleResult, results: dict,
@@ -263,10 +347,15 @@ def generate_report(registry: ModuleResult, results: dict,
     folder = Path(out_dir)
     artifacts = report["generated_artifacts"]
     errors = []
-    # HTML first, so the JSON file only lists files that were really written
-    for kind, make in (("html", lambda: render_html(report)),
-                       ("json", lambda: json.dumps(report, indent=2, ensure_ascii=False))):
-        path = folder / f"{stem}.{kind}"
+    summary = build_concise_report(report)
+    # Write the detailed JSON last so it can record all successful artifacts.
+    for kind, suffix, make in (
+        ("html", ".html", lambda: render_html(report)),
+        ("concise_html", "_concise.html", lambda: render_concise_html(summary)),
+        ("concise_json", "_concise.json", lambda: json.dumps(summary, indent=2, ensure_ascii=False)),
+        ("json", ".json", lambda: json.dumps(report, indent=2, ensure_ascii=False)),
+    ):
+        path = folder / f"{stem}{suffix}"
         try:
             folder.mkdir(parents=True, exist_ok=True)
             artifacts[f"{kind}_path"] = str(path)

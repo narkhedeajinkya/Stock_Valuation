@@ -1,4 +1,12 @@
 {
+  "AAPL": ["MSFT", "GOOGL", "DELL", "HPQ"],
+  "MSFT": ["GOOGL", "ORCL", "IBM", "CRM"],
+  "BAC": ["JPM", "C", "WFC"],
+  "C": ["JPM", "BAC", "WFC"],
+  "JPM": ["BAC", "C", "WFC", "GS", "MS"],
+  "WFC": ["JPM", "BAC", "C"],
+  "KO": ["PEP", "KDP", "MNST"],
+  "BRK-B": ["MKL"],
   "RELIANCE.NS": ["IOC.NS", "BPCL.NS", "HINDPETRO.NS", "BHARTIARTL.NS", "DMART.NS"],
   "RELIANCE.BO": ["IOC.BO", "BPCL.BO", "HINDPETRO.BO", "BHARTIARTL.BO", "DMART.BO"],
   "HDFCBANK.NS": ["ICICIBANK.NS", "KOTAKBANK.NS", "AXISBANK.NS", "SBIN.NS", "YESBANK.NS"],

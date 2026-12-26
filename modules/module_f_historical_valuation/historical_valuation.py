@@ -20,7 +20,8 @@ from typing import Any, Optional
 
 from shared.schemas import ModuleResult, utc_now
 
-PUBLICATION_LAG = timedelta(days=60)   # annual results deadline for Indian listed companies
+PUBLICATION_LAG = timedelta(days=60)
+US_PUBLICATION_LAG = timedelta(days=90)
 MAX_AGE = timedelta(days=460)          # older figures mean a year is missing
 MIN_OBSERVATIONS = 12
 MIN_YEARS = 2
@@ -41,9 +42,9 @@ def _month_ends(prices: Any) -> list[tuple[date, float]]:
     return [months[key] for key in sorted(months)]
 
 
-def _public_period(periods: list[str], day: date) -> Optional[str]:
+def _public_period(periods: list[str], day: date, lag: timedelta = PUBLICATION_LAG) -> Optional[str]:
     """The newest year end already published on 'day'."""
-    known = [p for p in periods if date.fromisoformat(p) + PUBLICATION_LAG <= day]
+    known = [p for p in periods if date.fromisoformat(p) + lag <= day]
     if not known or day - date.fromisoformat(max(known)) > MAX_AGE:
         return None
     return max(known)
@@ -199,13 +200,15 @@ def analyze_historical_valuation(processed: ModuleResult) -> ModuleResult:
 
     month_ends = _month_ends(prices)
     (today, price_now), past = month_ends[-1], month_ends[:-1]
-    period_now = _public_period(periods, today)
+    exchange = processed.data["company"].get("exchange")
+    lag = US_PUBLICATION_LAG if exchange in ("NYSE", "NASDAQ") else PUBLICATION_LAG
+    period_now = _public_period(periods, today, lag)
 
     blocks: dict[str, dict] = {}
     for key, ratio in multiples.items():
         points = []
         for day, price in past:
-            period = _public_period(periods, day)
+            period = _public_period(periods, day, lag)
             value = None if period is None else ratio(price, period)
             if value is not None:
                 points.append((day, period, value))
@@ -219,7 +222,7 @@ def analyze_historical_valuation(processed: ModuleResult) -> ModuleResult:
     years = max(b["financial_years"] for b in blocks.values())
     warnings.append(f"History covers only {years} financial years; monthly points are "
                     "not independent observations")
-    warnings.append("Accounts may include later restatements; a 60-day publication "
+    warnings.append(f"Accounts may include later restatements; a {lag.days}-day publication "
                     "delay is assumed")
 
     usable = sum(b["assessment"] != "insufficient_data" for b in blocks.values())

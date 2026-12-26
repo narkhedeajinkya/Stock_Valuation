@@ -1,6 +1,6 @@
 # Virtual environments & dependencies
 .venv/
-.pytest_cache/
+**/__pytest_cache__/*
 
 # Environment variables & secrets
 .env

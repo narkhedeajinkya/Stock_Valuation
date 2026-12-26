@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Callable, Optional
 
 from modules.module_a_registry.models import StockRequest
-from modules.module_a_registry.registry import normalize_ticker, register_stock
+from modules.module_a_registry.registry import normalize_ticker, register_stock, yahoo_us_exchange
 from modules.module_b_acquisition.acquisition import acquire_data
+from modules.module_b_acquisition.sec_bank_filings import BANK_CIKS, fetch_bank_filings
 from modules.module_c_processing.processor import process_data
 from modules.module_d_fundamentals.fundamentals import analyze_fundamentals
 from modules.module_e_financial_health.financial_health import analyze_financial_health
@@ -51,8 +53,16 @@ def peers_for(symbol: str, exchange: str, peers_file: Path) -> tuple[tuple, list
 
 def load_peer(ticker: str, services: Services) -> Package:
     """Modules A to E for one peer."""
-    exchange = "BSE" if ticker.endswith(".BO") else "NSE"
-    registry = register_stock(StockRequest(ticker, exchange), services.lookup)
+    lookup = services.lookup
+    if ticker.endswith((".NS", ".BO")):
+        exchange = "BSE" if ticker.endswith(".BO") else "NSE"
+    else:
+        info = lookup(ticker) or {}
+        exchange = yahoo_us_exchange(info)
+        if exchange is None:
+            raise ValueError(f"Yahoo did not identify a NYSE or NASDAQ listing for {ticker}")
+        lookup = lambda _: info
+    registry = register_stock(StockRequest(ticker, exchange), lookup)
     acquired = acquire_data(registry, services.ticker_factory, categories=PEER_CATEGORIES)
     processed = process_data(registry, acquired)
     return Package(processed, analyze_fundamentals(processed),
@@ -82,6 +92,32 @@ def build_steps(symbol: str, exchange: str, services: Services,
         outcome.warnings.extend(peer_notes + failures)
         return outcome
 
+    def e(r):
+        company = r["C"].data.get("company", {})
+        if company.get("sector") != "Financial Services":
+            return analyze_financial_health(r["C"])
+        ticker = company["ticker"]
+        try:
+            settings = json.loads(services.assumptions_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            settings = {}
+        configured = settings.get("stocks", {}).get(ticker, {}).get("bank_filings", {})
+        valuation_date = r["A"].data["analysis_config"].get("valuation_date")
+        as_of = valuation_date or date.today().isoformat()
+        auto, notes = {}, []
+        if ticker in BANK_CIKS:
+            progress(f"{ticker} SEC bank filings")
+            try:
+                auto, notes = fetch_bank_filings(ticker, as_of,
+                                                 include_supplemental=valuation_date is None)
+            except (OSError, ValueError, KeyError) as exc:
+                notes = [f"Automatic SEC filing retrieval unavailable: {exc}"]
+        outcome = analyze_financial_health(r["C"], {**configured, **auto}, bank_as_of=as_of)
+        if not auto and outcome.data.get("bank_health"):
+            notes.append("Used locally configured bank filing")
+        outcome.warnings.extend(notes)
+        return outcome
+
     def h(r):
         assumptions = json.loads(services.assumptions_file.read_text())
         return value_company(r["C"], r["D"], r["E"], r["F"], r["G"], assumptions)
@@ -91,7 +127,7 @@ def build_steps(symbol: str, exchange: str, services: Services,
         Step("B", b, requires=("A",)),
         Step("C", lambda r: process_data(r["A"], r["B"]), requires=("A", "B")),
         Step("D", lambda r: analyze_fundamentals(r["C"]), requires=("C",)),
-        Step("E", lambda r: analyze_financial_health(r["C"]), requires=("C",)),
+        Step("E", e, requires=("C",)),
         Step("F", lambda r: analyze_historical_valuation(r["C"]), requires=("C",)),
         Step("G", g, requires=("C",), after=("D", "E")),
         Step("H", h, requires=("C",), after=("D", "E", "F", "G")),

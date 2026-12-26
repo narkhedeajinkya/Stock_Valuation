@@ -25,6 +25,13 @@ HEALTH = {
     "interest_cover": (0.20, {"interest_coverage": (1.5, 8.0)}),
     "liquidity": (0.20, {"current_ratio": (0.8, 2.0), "quick_ratio": (0.5, 1.5)}),
 }
+# Screening ranges, with zero capital/liquidity headroom anchored to the filing.
+BANK_HEALTH = {
+    "capital_adequacy": (0.35, {"cet1_buffer_pp": (0, 3)}),
+    "credit_quality": (0.25, {"net_charge_off_percent": (2.0, 0.25)}),
+    "bank_liquidity": (0.25, {"lcr_buffer_pp": (0, 25)}),
+    "bank_profitability": (0.15, {"rotce_percent": (5, 20)}),
+}
 MIN_SCORE_COVERAGE = 0.5   # below this a score is not given
 MIN_COVERAGE = 0.7         # below this there is no classification
 VALUE_BAND = 15.0          # margin of safety, %
@@ -83,23 +90,82 @@ def _figures(fundamentals: ModuleResult, health: ModuleResult) -> dict:
     }
 
 
-def classify(margin: Optional[float], quality: Optional[int], health: Optional[int],
-             coverage: float) -> str:
-    if margin is None or quality is None or health is None or coverage < MIN_COVERAGE:
-        return "insufficient_evidence"
+def price_signal(margin: Optional[float]) -> str:
+    """Compare price with model fair value using the existing valuation band."""
+    if margin is None:
+        return "unavailable"
     if margin >= VALUE_BAND:
-        weak = quality < WEAK or health < WEAK
-        return "potential_value_trap" if weak else "potentially_undervalued"
+        return "potentially_undervalued"
     if margin <= -VALUE_BAND:
         return "potentially_overvalued"
     return "fairly_valued"
 
 
-def _confidence(coverage: float, valuation_risk, data_risk) -> str:
-    if coverage < MIN_COVERAGE or valuation_risk is None or data_risk is None:
-        return "low"
-    worst = max(valuation_risk, data_risk)
-    return "low" if worst >= 50 else "medium" if worst >= 25 else "high"
+def classify(margin: Optional[float], quality: Optional[int], health: Optional[int],
+             coverage: float) -> str:
+    if margin is None or quality is None or health is None or coverage < MIN_COVERAGE:
+        return "insufficient_evidence"
+    signal = price_signal(margin)
+    if signal == "potentially_undervalued" and (quality < WEAK or health < WEAK):
+        return "potential_value_trap"
+    return signal
+
+
+def _confidence(coverage: float, valuation: dict, risk: dict) -> tuple[str, list[str], dict]:
+    """Assess evidence and estimate stability independently of the price comparison."""
+    final = valuation.get("final_valuation", {})
+    fair_value = final.get("fair_value_mid")
+    methods = valuation.get("method_results", {})
+    bases = [methods.get(name, {}).get("base")
+             for name, weight in valuation.get("method_weights", {}).items() if weight > 0]
+    bases = [value for value in bases if value is not None]
+    ranges = {
+        "scenario_low": final.get("fair_value_low"),
+        "scenario_high": final.get("fair_value_high"),
+        "method_base_low": min(bases, default=None),
+        "method_base_high": max(bases, default=None),
+    }
+
+    factors = [
+        ("low" if coverage < MIN_COVERAGE else "high",
+         f"Business and financial evidence covers {coverage:.0%} of planned metrics "
+         f"(minimum {MIN_COVERAGE:.0%})"),
+    ]
+    if fair_value is None:
+        factors.append(("low", "No fair value estimate is available"))
+
+    data_risk = risk.get("risk_scores", {}).get("data")
+    if data_risk is None:
+        factors.append(("low", "Data-quality risk could not be assessed"))
+    else:
+        severity = "low" if data_risk >= 50 else "medium" if data_risk >= 25 else "high"
+        details = "; ".join(item["message"] for item in risk.get("data_risks", []))
+        description = f"Data-quality risk is {data_risk}/100"
+        factors.append((severity, f"{description} ({details})" if details else description))
+
+    if len(bases) >= 2:
+        # Compare the spread with the blended base, including when a method is near zero.
+        spread = (max(bases) - min(bases)) / abs(fair_value) if fair_value else None
+        if spread is not None:
+            severity = "low" if spread > 0.70 else "medium" if spread > 0.30 else "high"
+            factors.append((severity, f"Base estimates across {len(bases)} weighted methods "
+                            f"span {spread:.0%} of blended fair value "
+                            "(medium above 30%, low above 70%)"))
+    elif fair_value is not None:
+        factors.append(("medium", "Fewer than two weighted methods have a base estimate"))
+
+    grid = valuation.get("sensitivity", {}).get("wacc_vs_terminal_growth", {})
+    cells = [value for row in grid.values() for value in row.values() if value is not None]
+    dcf_base = methods.get("dcf", {}).get("base")
+    if len(cells) >= 2 and dcf_base:
+        spread = (max(cells) - min(cells)) / abs(dcf_base)
+        severity = "low" if spread > 0.50 else "medium" if spread > 0.30 else "high"
+        factors.append((severity, f"DCF sensitivity range spans {spread:.0%} of its base "
+                        "estimate (medium above 30%, low above 50%)"))
+
+    order = ("low", "medium", "high")
+    factors.sort(key=lambda factor: order.index(factor[0]))
+    return factors[0][0], [f"{rating.title()}: {reason}" for rating, reason in factors], ranges
 
 
 def score_company(processed: ModuleResult, fundamentals: ModuleResult,
@@ -122,9 +188,15 @@ def score_company(processed: ModuleResult, fundamentals: ModuleResult,
     warnings = ["Screening result based on chosen rules; not a prediction or advice"]
     figures = _figures(fundamentals, health)
     quality, quality_cover, quality_parts = _score(QUALITY, figures)
-    if processed.data["company"].get("sector") == "Financial Services":
+    bank = health.data.get("bank_health", {})
+    financial = processed.data["company"].get("sector") == "Financial Services"
+    if bank:
+        strength, strength_cover, strength_parts = _score(BANK_HEALTH, bank)
+        warnings.append("Bank health uses filing ratios and screening thresholds; only the "
+                        "capital and liquidity floors come from disclosed requirements")
+    elif financial:
         strength, strength_cover, strength_parts = None, 0.0, {}
-        warnings.append("Financial company: no financial health rules are defined for it yet")
+        warnings.append("Financial company: bank health score unavailable without recent filing data")
     else:
         strength, strength_cover, strength_parts = _score(HEALTH, figures)
 
@@ -141,7 +213,9 @@ def score_company(processed: ModuleResult, fundamentals: ModuleResult,
                 "valuation": 0.0 if margin is None else 1.0}
     overall = sum(coverage.values()) / len(coverage)
     label = classify(margin, quality, strength, overall)
-    confidence = _confidence(overall, risks.get("valuation"), risks.get("data"))
+    risk_data = risk.data if risk and risk.data else {}
+    confidence, confidence_drivers, valuation_range = _confidence(
+        (quality_cover + strength_cover) / 2, v, risk_data)
 
     parts = {**quality_parts, **strength_parts}
     strengths = [n for n, s in parts.items() if s is not None and s >= STRONG]
@@ -156,13 +230,11 @@ def score_company(processed: ModuleResult, fundamentals: ModuleResult,
                          f"(band: {VALUE_BAND:.0f}%)")
     reasoning.append(f"Business quality {quality if quality is not None else 'unknown'}, "
                      f"financial health {strength if strength is not None else 'unknown'}")
-    if confidence != "high":
-        shown = {name: "unknown" if risks.get(name) is None else risks[name]
-                 for name in ("valuation", "data")}
-        reasoning.append(f"Confidence is {confidence}: valuation risk {shown['valuation']}, "
-                         f"data risk {shown['data']} (out of 100)")
 
-    missing = sorted(k for k, value in figures.items() if value is None)
+    planned = {name for _, plan in QUALITY.values() for name in plan}
+    health_plan = BANK_HEALTH if bank else {} if financial else HEALTH
+    planned.update(name for _, plan in health_plan.values() for name in plan)
+    missing = sorted(name for name in planned if {**figures, **bank}.get(name) is None)
     data = {
         "scores": {"business_quality": quality, "financial_health": strength,
                    "valuation": valuation_score, "risk": risk_score},
@@ -172,7 +244,10 @@ def score_company(processed: ModuleResult, fundamentals: ModuleResult,
         "estimated_fair_value": final.get("fair_value_mid"),
         "margin_of_safety": margin,
         "final_classification": label,
+        "price_signal": price_signal(margin),
         "data_confidence": confidence,
+        "confidence_drivers": confidence_drivers,
+        "valuation_range": valuation_range,
         "metric_coverage": coverage,
         "missing_figures": missing,
         "reasoning": reasoning,
@@ -180,6 +255,16 @@ def score_company(processed: ModuleResult, fundamentals: ModuleResult,
         "weaknesses": weaknesses,
         "critical_warnings": risk.data.get("critical_warnings", []) if risk and risk.data else [],
     }
+    if bank:
+        data["bank_health_scoring"] = {
+            "filing_period": bank["period"], "source": bank["source"],
+            "criteria": [
+                {"dimension": dimension, "metric": name, "weight_percent": 100 * weight,
+                 "value": bank.get(name), "zero_score_at": levels[0], "full_score_at": levels[1]}
+                for dimension, (weight, plan) in BANK_HEALTH.items()
+                for name, levels in plan.items()
+            ],
+        }
     complete = None not in data["scores"].values()
     return result("completed" if complete else "partial", data=data,
                   warnings=warnings, input_coverage=coverage)

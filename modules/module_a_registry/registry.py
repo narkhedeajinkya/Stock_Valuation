@@ -16,7 +16,13 @@ from shared.schemas import ModuleResult, utc_now
 
 from .models import AnalysisConfig, Company, StockRequest
 
-EXCHANGE_SUFFIX = {"NSE": ".NS", "BSE": ".BO"}
+US_EXCHANGES = ("NYSE", "NASDAQ")
+EXCHANGE_SUFFIX = {"NSE": ".NS", "BSE": ".BO", "NYSE": "", "NASDAQ": ""}
+YAHOO_US_EXCHANGES = {
+    "NYQ": "NYSE", "NYSE": "NYSE",
+    "NMS": "NASDAQ", "NGM": "NASDAQ", "NCM": "NASDAQ", "NASDAQ": "NASDAQ",
+}
+US_SYMBOL_RE = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)?$")
 PERIODS = ("1y", "2y", "5y", "10y", "max")
 BASES = ("consolidated", "standalone")
 # Letters, digits, & and - (for example M&M, BAJAJ-AUTO, 500325)
@@ -25,20 +31,28 @@ SYMBOL_RE = re.compile(r"^[A-Z0-9][A-Z0-9&\-]{0,19}$")
 CompanyLookup = Callable[[str], Mapping[str, Any]]
 
 
+def yahoo_us_exchange(info: Mapping[str, Any]) -> Optional[str]:
+    return YAHOO_US_EXCHANGES.get(str(info.get("exchange", "")).upper())
+
+
 def normalize_ticker(symbol: str, exchange: str) -> str:
     """'reliance', 'NSE' -> 'RELIANCE.NS'. Raises ValueError on bad input."""
     exchange = (exchange or "").strip().upper()
     if exchange not in EXCHANGE_SUFFIX:
-        raise ValueError(f"Exchange must be NSE or BSE, got {exchange!r}")
+        raise ValueError(f"Exchange must be NSE, BSE, NYSE, or NASDAQ, got {exchange!r}")
 
     base = (symbol or "").strip().upper()
     for other, suffix in EXCHANGE_SUFFIX.items():
-        if base.endswith(suffix):
+        if suffix and base.endswith(suffix):
             if other != exchange:
                 raise ValueError(f"Symbol {symbol!r} does not match exchange {exchange}")
             base = base[: -len(suffix)]
 
-    if not SYMBOL_RE.match(base):
+    pattern = SYMBOL_RE
+    if exchange in US_EXCHANGES:
+        base = base.replace(".", "-")  # BRK.B -> BRK-B on Yahoo
+        pattern = US_SYMBOL_RE
+    if len(base) > 20 or not pattern.fullmatch(base):
         raise ValueError(f"Invalid stock symbol: {symbol!r}")
     if exchange == "NSE" and base.isdigit():
         raise ValueError(f"{base} looks like a BSE scrip code; use exchange BSE")
@@ -52,7 +66,7 @@ def _normalize_peers(peers, exchange: str, target: str) -> tuple[str, ...]:
     for peer in peers:
         own = exchange
         for name, suffix in EXCHANGE_SUFFIX.items():
-            if peer.strip().upper().endswith(suffix):
+            if suffix and peer.strip().upper().endswith(suffix):
                 own = name  # an explicit suffix wins over the target's exchange
         ticker = normalize_ticker(peer, own)
         if ticker != target and ticker not in result:
@@ -69,9 +83,10 @@ def _build_config(request: StockRequest, ticker: str, exchange: str) -> Analysis
     if basis not in BASES:
         raise ValueError(f"financial_basis must be one of {BASES}")
 
-    currency = request.currency.strip().upper()
+    default_currency = "USD" if exchange in US_EXCHANGES else "INR"
+    currency = (request.currency if request.currency is not None else default_currency).strip().upper()
     if not re.fullmatch(r"[A-Z]{3}", currency):
-        raise ValueError("currency must be a 3-letter code such as INR")
+        raise ValueError("currency must be a 3-letter code such as INR or USD")
 
     if request.valuation_date is not None:
         try:
@@ -126,6 +141,12 @@ def register_stock(request: StockRequest,
             info = lookup(ticker) or {}
         except Exception as exc:  # a provider failure must not stop the run
             warnings.append(f"Company lookup failed: {type(exc).__name__}: {exc}")
+
+    if exchange in US_EXCHANGES and info.get("exchange"):
+        listed = yahoo_us_exchange(info)
+        if listed != exchange:
+            actual = listed or info["exchange"]
+            return result("failed", errors=[f"{ticker} is listed on {actual}, not {exchange}"])
 
     fetched_name = info.get("longName") or info.get("shortName")
     company = Company(

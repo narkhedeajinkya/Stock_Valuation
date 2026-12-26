@@ -10,6 +10,7 @@ Balance-sheet items are those at the latest annual year end.
 from __future__ import annotations
 
 from datetime import date
+from math import isclose
 from typing import Optional
 
 from shared.schemas import ModuleResult, utc_now
@@ -30,6 +31,27 @@ def _method(values: Optional[dict], reason: str = "", status: str = "unavailable
         return {"value_per_share": None, "status": status, "reason": reason, **extra}
     rounded = {k: round(v, 2) for k, v in values.items()}
     return {"value_per_share": rounded["base"], **rounded, "status": "estimated", **extra}
+
+
+def _filing_review(settings: dict, ticker: str, period: str, currency: str,
+                   operating: Optional[float], depreciation: Optional[float]) -> dict:
+    """Check matching provider annual figures at the filing's USD-million precision."""
+    stock = settings.get("stocks", {}).get(ticker, {})
+    filing = stock.get("filing_reviews", {}).get(period)
+    if filing is None:
+        legacy = settings.get("filing_reviews", {}).get(ticker, {})
+        filing = legacy if legacy.get("provider_period") == period else {}
+    if filing.get("currency") != currency:
+        return {}
+    expected_operating = filing["operating_income_usd_millions"]
+    expected_da = filing["depreciation_amortization_usd_millions"]
+    matched = all(
+        actual is not None and isclose(actual, expected * 1e6, rel_tol=0, abs_tol=0.5e6)
+        for actual, expected in ((operating, expected_operating), (depreciation, expected_da))
+    )
+    return {**filing, "provider_period": period, "operating_ebitda_usd_millions": expected_operating + expected_da,
+            "ebitda_formula": "Operating income plus cash-flow depreciation and amortization",
+            "ebitda_check": "matched_filing_components" if matched else "components_missing_or_different"}
 
 
 def value_company(processed: ModuleResult, fundamentals: ModuleResult,
@@ -71,7 +93,9 @@ def value_company(processed: ModuleResult, fundamentals: ModuleResult,
         return result("failed", errors=["No share count"])
 
     warnings = ["Estimates depend on the assumptions shown; this is not advice"]
-    one_off = assumptions.get("one_off_gains", {}).get(ticker, {}).get(period, 0)
+    stock = assumptions.get("stocks", {}).get(ticker, {})
+    gains = stock.get("one_off_gains", assumptions.get("one_off_gains", {}).get(ticker, {}))
+    one_off = gains.get(period, 0)
     if one_off:
         warnings.append(f"One-off gain of {one_off / 1e7:,.0f} Cr removed from earnings "
                         "and EBITDA (no tax adjustment, so this is the most it can remove)")
@@ -83,6 +107,16 @@ def value_company(processed: ModuleResult, fundamentals: ModuleResult,
     da_ratio = abs(depreciation) / revenue if depreciation is not None and revenue else None
     used_values, sources, notes = resolve(assumptions, ticker, metrics, da_ratio)
     warnings.extend(notes)
+    references = stock.get("references",
+                           assumptions.get("assumption_references", {}).get(ticker, {}))
+    operating = get("operating_income")
+    filing = _filing_review(assumptions, ticker, period, data["financial_statements"]["currency"],
+                            operating, depreciation)
+    filing_verified = filing.get("ebitda_check") == "matched_filing_components"
+    if filing and not filing_verified:
+        warnings.append("Provider operating income or depreciation and amortization could not "
+                        "be reconciled to the filing")
+    dcf_ebitda = filing["operating_ebitda_usd_millions"] * 1e6 if filing_verified else ebitda
 
     hist = history.data if history and history.data else {}
     cash_name = hist.get("cash_definition", "cash_and_investments")
@@ -125,15 +159,21 @@ def value_company(processed: ModuleResult, fundamentals: ModuleResult,
             {s: (ev[s] * ebitda - net_debt) / shares for s in SCENARIOS}, multiples=ev)
 
     sensitivity: dict = {}
+    terminal_roic = used_values.get("terminal_roic")
     equity, book_value = get("total_equity"), get("book_value")
     if financial:
         methods["dcf"] = _method(None, "Not used for financial companies", "not_applicable")
-    elif ebitda is None or not revenue or net_debt is None:
+    elif dcf_ebitda is None or not revenue or net_debt is None:
         methods["dcf"] = _method(None, "Missing revenue, EBITDA or net debt")
     elif used_values["capex_start"] is None:
         methods["dcf"] = _method(None, "No capital spending history")
     elif min(used_values["wacc"].values()) <= max(used_values["terminal_growth"].values()):
         methods["dcf"] = _method(None, "Discount rate must be higher than long-term growth")
+    elif terminal_roic is not None and not (
+        0 <= min(used_values["terminal_growth"].values())
+        and max(used_values["terminal_growth"].values()) < terminal_roic
+    ):
+        methods["dcf"] = _method(None, "Terminal ROIC must exceed nonnegative terminal growth")
     else:
         if None in (equity, book_value):
             minority = 0.0
@@ -149,8 +189,9 @@ def value_company(processed: ModuleResult, fundamentals: ModuleResult,
         else:
             wc_ratio = (parts[0] + parts[1] - parts[2]) / 365
         as_of = date.fromisoformat(market["price_as_of"])
-        elapsed = min(max((as_of - date.fromisoformat(period)).days / 365, 0.0), 1.0)
-        margin = ebitda / revenue
+        fiscal_end = filing["filing_period"] if filing_verified else period
+        elapsed = min(max((as_of - date.fromisoformat(fiscal_end)).days / 365, 0.0), 1.0)
+        margin = dcf_ebitda / revenue
 
         def dcf_value(scenario: str = "base", debt_used: float = net_debt, **change):
             inputs = dict(
@@ -161,7 +202,7 @@ def value_company(processed: ModuleResult, fundamentals: ModuleResult,
                 terminal_growth=used_values["terminal_growth"][scenario],
                 tax_rate=used_values["tax_rate"],
                 capex_start=used_values["capex_start"],
-                capex_end=used_values["capex_end"])
+                capex_end=used_values["capex_end"], terminal_roic=terminal_roic)
             inputs.update(change)
             run = run_dcf(**inputs)
             return (run["enterprise_value"] - debt_used - minority) / shares, run
@@ -178,10 +219,19 @@ def value_company(processed: ModuleResult, fundamentals: ModuleResult,
         sensitivity["year5_capex"] = {
             f"{round(c * 100, 1):g}%": round(dcf_value(capex_end=c)[0])
             for c in around if c >= 0}
+        if terminal_roic is not None:
+            methods["dcf"]["terminal_reinvestment_rate"] = base_run["terminal_reinvestment_rate"]
+            base_growth = used_values["terminal_growth"]["base"]
+            sensitivity["terminal_roic"] = {
+                f"{rate:.1%}": round(dcf_value(terminal_roic=rate)[0], 2)
+                for rate in (terminal_roic * 0.75, terminal_roic, terminal_roic * 1.25)
+                if rate > base_growth
+            }
         if strict is not None:
             sensitivity["strict_net_debt"] = round(dcf_value(debt_used=strict)[0])
-        operating = get("operating_income")
-        if operating is not None:
+        if filing_verified:
+            warnings.append("DCF uses operating EBITDA reconciled to the annual filing")
+        elif operating is not None:
             sensitivity["operating_profit_only"] = round(
                 dcf_value(margin=(operating + abs(depreciation)) / revenue)[0])
             warnings.append("The EBITDA margin includes other income; the DCF "
@@ -240,5 +290,9 @@ def value_company(processed: ModuleResult, fundamentals: ModuleResult,
         "financial_period": period, "warnings": warnings,
         "coverage": {"available": len(used), "planned": len(weights)},
     }
+    if references:
+        out["assumption_references"] = references
+    if filing:
+        out["filing_review"] = filing
     return result("completed" if len(used) == len(weights) else "partial", data=out,
                   warnings=warnings, input_coverage=out["coverage"])

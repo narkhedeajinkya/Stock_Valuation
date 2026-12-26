@@ -1,5 +1,7 @@
 import pandas as pd
 
+from modules.module_c_processing.normalizer import normalize_prices, price_ranges
+
 from modules.module_a_registry.models import StockRequest
 from modules.module_a_registry.registry import register_stock
 from modules.module_c_processing.processor import process_data
@@ -119,3 +121,14 @@ def test_operating_income_far_above_ebit_is_left_out():
         result = process_data(registry, ModuleResult("B", "completed", data=raw))
         assert bool(result.data["metrics"]["operating_income"]["annual"]) is kept
         assert any("unreliable" in w for w in result.warnings) is not kept
+
+
+def test_price_ranges_use_intraday_extremes_and_keep_full_history_separate():
+    full = pd.DataFrame({"Close": [35, 12, 15], "High": [40, 15, 19], "Low": [5, 8, 9]},
+                        index=pd.to_datetime(["2023-01-02", "2026-03-01", "2026-12-24"]))
+    recent = normalize_prices(full.iloc[1:])
+    ranges = price_ranges(full, recent)
+    assert ranges["all_time"]["high"] == {"price": 40, "date": "2023-01-02"}
+    assert ranges["all_time"]["low"]["price"] == 5
+    assert ranges["last_52_weeks"]["high"]["price"] == 19
+    assert price_ranges(None, recent)["all_time"] == {}

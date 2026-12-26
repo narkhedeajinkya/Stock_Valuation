@@ -39,8 +39,12 @@ def _prices(ticker: Any, config: dict) -> Any:
     start = _start_date(config)
     if start is None:
         frame = ticker.history(period="max", auto_adjust=False)
-        return frame[[day < end for day in frame.index.date]]
+        return frame if frame.empty else frame[[day < end for day in frame.index.date]]
     return ticker.history(start=start, end=end, auto_adjust=False)
+
+
+def _full_prices(ticker: Any, config: dict) -> Any:
+    return _prices(ticker, {**config, "analysis_period": "max"})
 
 
 def _shares(ticker: Any, config: dict) -> Any:
@@ -56,6 +60,7 @@ def _attribute(name: str) -> Callable[[Any, dict], Any]:
 CATEGORIES: dict[str, Category] = {
     "company_info": Category(_attribute("info"), True, True),
     "historical_prices": Category(_prices, True, True),
+    "full_price_history": Category(_full_prices, False, False),
     "income_statement_annual": Category(_attribute("financials"), True, True),
     "income_statement_quarterly": Category(_attribute("quarterly_financials"), True, True),
     "balance_sheet_annual": Category(_attribute("balance_sheet"), True, True),
@@ -151,6 +156,11 @@ def acquire_data(registry: ModuleResult,
     for name in selected:
         if progress:
             progress(name)
+        if (name == "full_price_history" and config["analysis_period"] == "max"
+                and field_status.get("historical_prices", {}).get("status") == "ok"):
+            data[name] = data["historical_prices"]
+            field_status[name] = field_status["historical_prices"]
+            continue
         data[name], field_status[name] = _fetch(
             name, CATEGORIES[name], symbol, config, ticker_factory, attempts, delay)
         state = field_status[name]["status"]

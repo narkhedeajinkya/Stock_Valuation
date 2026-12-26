@@ -96,6 +96,7 @@ def analyze_risk(processed: ModuleResult, fundamentals: ModuleResult,
     d, e = fundamentals.data or {}, health.data or {}
     v = valuation.data if valuation and "final_valuation" in valuation.data else {}
 
+    bank = e.get("bank_health", {})
     # --- financial ---
     if not financial:
         checks.add("financial", "leverage", _value(health, "debt_analysis", "debt_equity"),
@@ -118,14 +119,25 @@ def analyze_risk(processed: ModuleResult, fundamentals: ModuleResult,
         checks.add("financial", "cash conversion",
                    _value(health, "cash_flow", "cash_conversion"),
                    2, lambda x: x < 0.8, "Profit is not turning into cash")
-    checks.add("financial", "operating cash flow",
-               _value(health, "cash_flow", "operating_cash_flow"),
-               3, lambda x: x < 0, "Negative operating cash flow")
-    wacc = (v.get("assumptions") or {}).get("wacc", {}).get("base")
-    roe = _value(health, "returns", "roe")
-    checks.add("financial", "return on equity",
-               None if roe is None or wacc is None else roe,
-               2, lambda x: x < wacc * 100, "Return on equity is below the discount rate")
+    if bank:
+        checks.add("financial", "CET1 capital buffer", bank.get("cet1_buffer_pp"),
+                   3, lambda x: 3 if x < 0 else 1 if x < 1 else 0,
+                   "CET1 capital is close to or below its disclosed requirement")
+        checks.add("financial", "liquidity coverage buffer", bank.get("lcr_buffer_pp"),
+                   3, lambda x: 3 if x < 0 else 1 if x < 5 else 0,
+                   "Liquidity coverage is close to or below its disclosed requirement")
+        checks.add("financial", "net charge-off rate", bank.get("net_charge_off_percent"),
+                   2, lambda x: 2 if x >= 2 else 1 if x >= 1 else 0,
+                   "Annualized net charge-offs are elevated")
+    else:
+        checks.add("financial", "operating cash flow",
+                   _value(health, "cash_flow", "operating_cash_flow"),
+                   3, lambda x: x < 0, "Negative operating cash flow")
+        wacc = (v.get("assumptions") or {}).get("wacc", {}).get("base")
+        roe = _value(health, "returns", "roe")
+        checks.add("financial", "return on equity",
+                   None if roe is None or wacc is None else roe,
+                   2, lambda x: x < wacc * 100, "Return on equity is below the discount rate")
 
     # --- business ---
     checks.add("business", "revenue decline",
@@ -178,7 +190,11 @@ def analyze_risk(processed: ModuleResult, fundamentals: ModuleResult,
     quality = data.get("data_quality", {})
     checks.add("data", "reporting basis", data["financial_statements"].get("basis_verified"),
                1, lambda x: not x, "Consolidated or standalone basis is unverified")
-    checks.add("data", "missing figures", quality.get("missing_fields"),
+    missing = quality.get("missing_fields")
+    if bank and missing is not None:
+        # The bank score and the P/E and P/B valuation do not depend on capex.
+        missing = [item for item in missing if not item.startswith("capital_expenditure ")]
+    checks.add("data", "missing figures", missing,
                2, lambda x: bool(x), "Some required figures are missing")
     today = date.today()
     price_date = data["market_data"].get("price_as_of")

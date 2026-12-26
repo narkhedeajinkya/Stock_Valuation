@@ -22,7 +22,10 @@ def results():
         "data_quality": {}, "metrics": {"revenue": {"annual": {"2026-03-31": RECORD}}}})
     final = ModuleResult("J", "completed", data={
         "scores": {"risk": 16}, "reasoning": ["Because"], "data_confidence": "low",
-        "final_classification": "fairly_valued", "margin_of_safety": float("nan")})
+        "final_classification": "fairly_valued", "margin_of_safety": float("nan"),
+        "confidence_drivers": ["Low: Method spread > threshold"],
+        "valuation_range": {"scenario_low": 100, "scenario_high": 200,
+                            "method_base_low": 80, "method_base_high": 210}})
     out = {"C": processed, "J": final}
     out.update({k: ModuleResult(k, "completed", data={"a": 1}) for k in "DEFGHI"})
     return out
@@ -35,12 +38,20 @@ def test_writes_both_files(tmp_path):
     saved = json.loads(open(paths["json_path"], encoding="utf-8").read())
     assert saved["generated_artifacts"]["html_path"] == paths["html_path"]
     assert paths["pdf_path"] is None and paths["excel_path"] is None
+    assert saved["generated_artifacts"]["concise_html_path"] == paths["concise_html_path"]
+    concise = json.loads(open(paths["concise_json_path"], encoding="utf-8").read())
+    assert concise["current_price"] == RECORD["value"]
+    assert concise["price_signal"] == "unavailable"
+    page = open(paths["concise_html_path"], encoding="utf-8").read()
+    assert "All-time high" in page and "52-week low" in page and "Valuation unavailable" in page
 
 
 def test_html_shows_result_period_and_source_and_is_escaped(tmp_path):
     path = generate_report(registry(), results(), tmp_path).data["generated_artifacts"]["html_path"]
     page = open(path, encoding="utf-8").read()
     assert "Fairly valued" in page and "confidence: low" in page
+    assert "What drives confidence" in page and "Method spread &gt; threshold" in page
+    assert "Blended scenario range" in page and "Base estimates across weighted methods" in page
     assert "2026-03-31" in page and "yfinance" in page and "50 Cr" in page
     assert "&lt;Test &amp; Co&gt;" in page and "<Test & Co>" not in page
 

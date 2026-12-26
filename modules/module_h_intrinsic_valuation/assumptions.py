@@ -11,6 +11,7 @@ from typing import Optional
 SCENARIO_KEYS = ("growth", "wacc", "terminal_growth")
 SINGLE_KEYS = ("tax_rate", "weights", "weights_financial")
 CAPEX_KEYS = ("capex_start", "capex_end")
+OPTIONAL_KEYS = ("terminal_roic",)
 CAPEX_YEARS = 3
 
 
@@ -31,19 +32,25 @@ def capex_history(metrics: dict, years: int = CAPEX_YEARS) -> tuple[Optional[flo
 def resolve(settings: dict, ticker: str, metrics: dict,
             da_ratio: Optional[float]) -> tuple[dict, dict, list]:
     """Returns (assumptions, source of each, warnings)."""
-    own = settings.get("stocks", {}).get(ticker, {})
+    stock = settings.get("stocks", {}).get(ticker, {})
+    own = stock.get("overrides", stock)
+    defaults = settings.get("defaults", settings)
     values: dict = {}
     sources: dict = {}
     warnings: list = []
 
     for key in SCENARIO_KEYS:             # one scenario may be changed on its own
-        values[key] = {**settings[key], **own.get(key, {})}
+        values[key] = {**defaults[key], **own.get(key, {})}
         sources[key] = "stock_specific" if key in own else "default"
     for key in SINGLE_KEYS:
-        values[key] = own.get(key, settings[key])
+        values[key] = own.get(key, defaults[key])
         sources[key] = "stock_specific" if key in own else "default"
 
-    unknown = sorted(set(own) - set(SCENARIO_KEYS + SINGLE_KEYS + CAPEX_KEYS))
+    for key in OPTIONAL_KEYS:
+        if key in own:
+            values[key], sources[key] = own[key], "stock_specific"
+
+    unknown = sorted(set(own) - set(SCENARIO_KEYS + SINGLE_KEYS + CAPEX_KEYS + OPTIONAL_KEYS))
     if unknown:
         warnings.append(f"Unknown assumptions for {ticker} ignored: {', '.join(unknown)}")
 
