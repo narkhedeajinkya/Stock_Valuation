@@ -28,7 +28,7 @@ def run(sector="Energy", status="completed", assumptions=ASSUMPTIONS, **override
               "depreciation_amortization": 40, "total_debt": 200,
               "cash_and_equivalents": 50, "cash_and_investments": 100,
               "book_value": 500, "total_equity": 550, "operating_income": 140,
-              "diluted_shares": 10, **overrides}
+              "diluted_shares": 10, "capital_expenditure": 60, **overrides}
     data = {
         "company": {"ticker": "T.NS", "sector": sector},
         "metrics": {n: {"annual": {YEAR: {"value": v}}}
@@ -86,3 +86,45 @@ def test_financial_company_uses_pe_and_pb():
 
 def test_skipped_when_processing_failed():
     assert run(status="failed").status == "skipped"
+
+
+def test_capex_comes_from_company_accounts():
+    result = run()
+    assert result.data["assumptions"]["capex_start"] == 0.06        # 60 / 1000
+    assert result.data["assumption_sources"]["capex_start"] == "company_history"
+    assert result.data["assumption_sources"]["growth"] == "default"
+    assert any("General defaults" in w for w in result.warnings)
+
+
+def test_capex_end_is_not_below_depreciation():
+    values = run(capital_expenditure=10).data["assumptions"]
+    assert (values["capex_start"], values["capex_end"]) == (0.01, 0.04)
+
+
+def test_stock_entry_overrides_defaults():
+    settings = {**ASSUMPTIONS, "stocks": {"T.NS": {"growth": {"base": 0.2}, "capex_start": 0.05,
+                                                   "typo": 1}}}
+    result = run(assumptions=settings)
+    assert result.data["assumptions"]["growth"] == {"bear": 0.05, "base": 0.2, "bull": 0.10}
+    assert result.data["assumptions"]["capex_start"] == 0.05
+    assert result.data["assumption_sources"]["growth"] == "stock_specific"
+    assert any("typo" in w for w in result.warnings)
+
+
+def test_no_capex_history_means_no_dcf():
+    methods = run(capital_expenditure=None).data["method_results"]
+    assert methods["dcf"]["reason"] == "No capital spending history"
+
+
+def test_discount_rate_below_long_term_growth_is_reported():
+    settings = {**ASSUMPTIONS, "stocks": {"T.NS": {"wacc": {"base": 0.03}}}}
+    methods = run(assumptions=settings).data["method_results"]
+    assert methods["dcf"]["value_per_share"] is None
+
+
+def test_reliance_keeps_its_agreed_assumptions():
+    from modules.module_h_intrinsic_valuation.assumptions import resolve
+    values, sources, warnings = resolve(ASSUMPTIONS, "RELIANCE.NS", {}, 0.05)
+    assert (values["capex_start"], values["capex_end"]) == (0.11, 0.09)
+    assert values["growth"]["base"] == 0.08 and values["wacc"]["base"] == 0.12
+    assert sources["growth"] == "stock_specific" and not warnings

@@ -66,3 +66,11 @@ def test_currency_mismatch_has_no_multiples():
 
 def test_no_peers():
     assert compare_peers(company("T.NS"), []).status == "skipped"
+
+
+def test_implausible_multiple_is_left_out():
+    bad = company("BAD.NS", cap=20)  # P/E 0.2, P/B 0.04
+    result = compare_peers(company("T.NS"), PEERS + [bad])
+    assert result.data["peer_statistics"]["count_pe"] == 3
+    assert result.data["peer_statistics"]["count_pb"] == 3
+    assert any("BAD.NS" in w and "implausible" in w for w in result.warnings)

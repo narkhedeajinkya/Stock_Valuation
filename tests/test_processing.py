@@ -106,3 +106,16 @@ def test_valuation_date_drops_later_periods():
 
 def test_skipped_when_acquisition_failed():
     assert run(status="failed").status == "skipped"
+
+
+def test_operating_income_far_above_ebit_is_left_out():
+    for operating, kept in ((120.0, False), (84.0, True), (60.0, True)):
+        raw = raw_data()
+        raw["income_statement_annual"].loc["Operating Income"] = [operating, operating]
+        raw["income_statement_annual"].loc["EBIT"] = [80.0, 80.0]
+        registry = register_stock(StockRequest("X", "NSE"),
+                                  lambda t: {"longName": "X", "sector": "Energy",
+                                             "industry": "I"})
+        result = process_data(registry, ModuleResult("B", "completed", data=raw))
+        assert bool(result.data["metrics"]["operating_income"]["annual"]) is kept
+        assert any("unreliable" in w for w in result.warnings) is not kept

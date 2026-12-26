@@ -15,9 +15,10 @@ from shared.metric_definitions import (NOT_FOR_FINANCIALS, REQUIRED, STATEMENTS,
                                        TTM_METRICS)
 from shared.schemas import ModuleResult, utc_now
 
+from .currency import already_in_price_currency, convert_statements, daily_rates
 from .normalizer import normalize_prices, normalize_statement
 from .validator import (check_balance_sheet, check_free_cash_flow, check_gaps,
-                        check_price_age)
+                        check_price_age, drop_bad_operating_income)
 
 # metrics Module X is asked for, by statement
 DERIVABLE = {
@@ -40,6 +41,18 @@ def _fill_gaps(periods: dict, statement: str, unit: str, sector: Optional[str],
                 recovered.append(f"{name} ({label} {period})")
 
 
+def _relabel(statements: dict, old: str, new: str) -> None:
+    """Change the currency unit of every record without changing any value."""
+    for basis in statements.values():
+        for periods in basis.values():
+            for records in periods.values():
+                for record in records.values():
+                    if record["unit"] == old:
+                        record["unit"] = new
+                    elif record["unit"] == f"{old}_PER_SHARE":
+                        record["unit"] = f"{new}_PER_SHARE"
+
+
 def _ttm(quarters: dict, name: str) -> Optional[dict]:
     """Sum of the last four consecutive quarters, or None."""
     periods = list(quarters)[-4:]
@@ -51,8 +64,9 @@ def _ttm(quarters: dict, name: str) -> Optional[dict]:
     items = [quarters[p].get(name) for p in periods]
     if any(item is None for item in items):
         return None
+    converted = any(i["status"] == "approximate" for i in items)
     return make_metric(sum(i["value"] for i in items), items[-1]["unit"], periods[-1],
-                       "derived", "derived_from_available_data", "medium",
+                       "approximate" if converted else "derived", "derived_from_available_data", "medium",
                        formula="sum of last 4 quarters")
 
 
@@ -131,9 +145,6 @@ def process_data(registry: ModuleResult, acquired: ModuleResult,
 
     if not info.get("financialCurrency"):
         warnings.append(f"Statement currency not stated; assumed {currency}")
-    if currency != price_currency:
-        warnings.append(f"Statements are in {currency} but the share price is in "
-                        f"{price_currency}; no conversion is done")
     if sector == "Financial Services":
         warnings.append("Financial company: EBITDA, free cash flow and net debt "
                         "are not derived")
@@ -148,11 +159,46 @@ def process_data(registry: ModuleResult, acquired: ModuleResult,
             label = f"{basis} {statement}"
             _fill_gaps(periods, statement, currency, sector, recover, recovered, basis)
             warnings += check_gaps(periods, label, gap_days)
+            if statement == "income_statement":
+                warnings += drop_bad_operating_income(periods, label)
             statements[basis][statement] = periods
         warnings += check_balance_sheet(statements[basis]["balance_sheet"], basis)
         warnings += check_free_cash_flow(statements[basis]["cash_flow"], basis)
 
+    converted_from, rates_used, mislabelled = None, {}, None
     prices = normalize_prices(raw.get("historical_prices"))
+    if currency != price_currency:
+        rates = daily_rates(raw.get("fx_rates"))
+        income = statements["annual"]["income_statement"]
+        dated = [p for p in income if "eps" in income[p]]
+        same = already_in_price_currency(
+            income[max(dated)]["eps"]["value"] if dated else None,
+            None if prices is None else float(prices["Close"].iloc[-1]),
+            info.get("trailingEps"), rates[max(rates)] if rates else None)
+        if same:
+            mislabelled, currency = currency, price_currency
+            _relabel(statements, mislabelled, currency)
+            warnings.append(f"The provider labels the statements {mislabelled}, but the "
+                            f"figures match {currency}; they were not converted")
+        elif same is None:
+            warnings.append(f"Could not confirm that the statements really are in {currency}")
+    if currency != price_currency:
+        if rates:
+            dropped, rates_used = convert_statements(statements, rates, currency,
+                                                     price_currency)
+            converted_from, currency = currency, price_currency
+            latest_year = max((k for k in rates_used if k.startswith("annual")), default=None)
+            shown = ", ".join(f"{k} {v:.2f}" for k, v in rates_used.get(latest_year, {}).items())
+            warnings.append(f"Statements converted from {converted_from} to {currency}; "
+                            f"figures are approximate and growth rates include exchange-rate "
+                            f"movement ({latest_year}: {shown})")
+            if dropped:
+                warnings.append(f"{dropped} figures left out: no exchange rate for their period")
+        else:
+            warnings.append(f"Statements are in {currency} but the share price is in "
+                            f"{price_currency}, and no exchange rates are available; "
+                            "price-based measures are unavailable")
+
     warnings += check_price_age(prices, cutoff)
     if cutoff:
         warnings.append("Statements are filtered by period end, not publication date")
@@ -198,7 +244,10 @@ def process_data(registry: ModuleResult, acquired: ModuleResult,
         "company": company,
         "market_data": market,
         "financial_statements": {**statements, "basis": config["financial_basis"],
-                                 "basis_verified": False, "currency": currency},
+                                 "basis_verified": False, "currency": currency,
+                                 "converted_from": converted_from,
+                                 "mislabelled_currency": mislabelled,
+                                 "exchange_rates": rates_used},
         "metrics": metrics,
         "data_quality": {"coverage_by_category": coverage, "missing_fields": missing,
                          "recovered_fields": recovered, "warnings": warnings,

@@ -73,6 +73,14 @@ CATEGORIES: dict[str, Category] = {
 }
 
 
+def _rates(ticker: Any, config: dict) -> Any:
+    return ticker.history(period="10y", auto_adjust=False)
+
+
+# fetched only when statements and share price use different currencies
+EXCHANGE_RATES = Category(_rates, True, True)
+
+
 def _is_empty(name: str, data: Any) -> bool:
     if data is None:
         return True
@@ -151,6 +159,18 @@ def acquire_data(registry: ModuleResult,
         elif state == "empty":
             warnings.append(f"{name}: provider returned no data")
 
+    info = data.get("company_info") or {}
+    reporting, trading = info.get("financialCurrency"), info.get("currency")
+    fx_needed = bool(reporting and trading and reporting != trading)
+    if fx_needed:
+        if progress:
+            progress(f"{reporting} to {trading} exchange rates")
+        data["fx_rates"], field_status["fx_rates"] = _fetch(
+            "fx_rates", EXCHANGE_RATES, f"{reporting}{trading}=X", config,
+            ticker_factory, attempts, delay)
+        if field_status["fx_rates"]["status"] != "ok":
+            warnings.append(f"fx_rates: no {reporting} to {trading} rates fetched")
+
     fetched = [n for n in selected if field_status[n]["status"] == "ok"]
     if fetched:
         warnings.append("yfinance does not say whether statements are consolidated "
@@ -175,6 +195,8 @@ def acquire_data(registry: ModuleResult,
     incomplete = [n for n in selected
                   if field_status[n]["status"] == "error"
                   or (CATEGORIES[n].core and field_status[n]["status"] != "ok")]
+    if fx_needed and field_status["fx_rates"]["status"] != "ok":
+        incomplete.append("fx_rates")
     status = "failed" if not fetched else "partial" if incomplete else "completed"
     return result(
         status,

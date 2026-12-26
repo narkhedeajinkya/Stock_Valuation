@@ -70,6 +70,8 @@ def build_report(registry: ModuleResult, results: dict) -> dict:
         "limitations": LIMITATIONS,
         "statement_basis_verified": data.get("financial_statements", {}).get("basis_verified"),
         "currency": data.get("financial_statements", {}).get("currency"),
+        "converted_from": data.get("financial_statements", {}).get("converted_from") or "none",
+        "exchange_rates": data.get("financial_statements", {}).get("exchange_rates", {}),
         "data_quality": data.get("data_quality", {}),
         "metrics": data.get("metrics", {}),
     })

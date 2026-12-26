@@ -198,6 +198,10 @@ def analyze_risk(processed: ModuleResult, fundamentals: ModuleResult,
                ebitda[max(ebitda)].get("status") if ebitda else None,
                1, lambda x: x != "reported", "Latest EBITDA is calculated, not reported")
 
+    if data["financial_statements"].get("converted_from"):
+        checks.add("data", "currency conversion", True, 1, bool,
+                   "Statement figures are converted from another currency")
+
     scores: dict = {c: checks.score(c) for c in CATEGORIES}
     known = [scores[c] for c in SCORED if scores[c] is not None]
     critical = [r["message"] for c in CATEGORIES for r in checks.found[c]

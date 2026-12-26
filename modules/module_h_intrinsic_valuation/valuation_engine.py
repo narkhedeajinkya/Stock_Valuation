@@ -1,6 +1,7 @@
 """Module H: Intrinsic Valuation. A screening estimate, not a forecast or advice.
 
-Every assumption comes from the 'assumptions' argument (assumptions.json).
+Assumptions come from assumptions.json and, for capital spending, the company's
+own accounts; see assumptions.py.
 Balance-sheet items are those at the latest annual year end.
   DCF        equity = enterprise value - net debt - minority interest
   EV/EBITDA  equity = multiple * EBITDA - net debt, matching how Module F
@@ -13,6 +14,7 @@ from typing import Optional
 
 from shared.schemas import ModuleResult, utc_now
 
+from .assumptions import resolve
 from .dcf import run_dcf
 
 SCENARIOS = ("bear", "base", "bull")
@@ -78,6 +80,9 @@ def value_company(processed: ModuleResult, fundamentals: ModuleResult,
     eps = None if income is None else (income - one_off) / shares
     ebit, depreciation = get("ebit"), get("depreciation_amortization")
     ebitda = None if None in (ebit, depreciation) else ebit + abs(depreciation) - one_off
+    da_ratio = abs(depreciation) / revenue if depreciation is not None and revenue else None
+    used_values, sources, notes = resolve(assumptions, ticker, metrics, da_ratio)
+    warnings.extend(notes)
 
     hist = history.data if history and history.data else {}
     cash_name = hist.get("cash_definition", "cash_and_investments")
@@ -125,6 +130,10 @@ def value_company(processed: ModuleResult, fundamentals: ModuleResult,
         methods["dcf"] = _method(None, "Not used for financial companies", "not_applicable")
     elif ebitda is None or not revenue or net_debt is None:
         methods["dcf"] = _method(None, "Missing revenue, EBITDA or net debt")
+    elif used_values["capex_start"] is None:
+        methods["dcf"] = _method(None, "No capital spending history")
+    elif min(used_values["wacc"].values()) <= max(used_values["terminal_growth"].values()):
+        methods["dcf"] = _method(None, "Discount rate must be higher than long-term growth")
     else:
         if None in (equity, book_value):
             minority = 0.0
@@ -145,14 +154,14 @@ def value_company(processed: ModuleResult, fundamentals: ModuleResult,
 
         def dcf_value(scenario: str = "base", debt_used: float = net_debt, **change):
             inputs = dict(
-                revenue=revenue, margin=margin, da_ratio=abs(depreciation) / revenue,
+                revenue=revenue, margin=margin, da_ratio=da_ratio,
                 wc_ratio=wc_ratio, elapsed=elapsed,
-                growth=assumptions["growth"][scenario],
-                wacc=assumptions["wacc"][scenario],
-                terminal_growth=assumptions["terminal_growth"][scenario],
-                tax_rate=assumptions["tax_rate"],
-                capex_start=assumptions["capex_start"],
-                capex_end=assumptions["capex_end"])
+                growth=used_values["growth"][scenario],
+                wacc=used_values["wacc"][scenario],
+                terminal_growth=used_values["terminal_growth"][scenario],
+                tax_rate=used_values["tax_rate"],
+                capex_start=used_values["capex_start"],
+                capex_end=used_values["capex_end"])
             inputs.update(change)
             run = run_dcf(**inputs)
             return (run["enterprise_value"] - debt_used - minority) / shares, run
@@ -163,17 +172,19 @@ def value_company(processed: ModuleResult, fundamentals: ModuleResult,
             terminal_share=base_run["terminal_share"], ebitda_margin=round(margin, 4))
         sensitivity["wacc_vs_terminal_growth"] = {
             f"{w:.0%}": {f"{g:.0%}": round(dcf_value(wacc=w, terminal_growth=g)[0])
-                         for g in assumptions["terminal_growth"].values()}
-            for w in assumptions["wacc"].values()}
+                         for g in used_values["terminal_growth"].values()}
+            for w in used_values["wacc"].values()}
+        around = [round(used_values["capex_end"] + step / 100, 4) for step in range(-2, 3)]
         sensitivity["year5_capex"] = {
-            f"{c:.0%}": round(dcf_value(capex_end=c)[0]) for c in (0.07, 0.08, 0.09, 0.10, 0.11)}
+            f"{round(c * 100, 1):g}%": round(dcf_value(capex_end=c)[0])
+            for c in around if c >= 0}
         if strict is not None:
             sensitivity["strict_net_debt"] = round(dcf_value(debt_used=strict)[0])
         operating = get("operating_income")
         if operating is not None:
             sensitivity["operating_profit_only"] = round(
                 dcf_value(margin=(operating + abs(depreciation)) / revenue)[0])
-            warnings.append("The agreed EBITDA margin includes other income; the DCF "
+            warnings.append("The EBITDA margin includes other income; the DCF "
                             "without it is shown under sensitivity")
         if base_run["terminal_share"] and base_run["terminal_share"] > 0.75:
             warnings.append(f"{base_run['terminal_share']:.0%} of the DCF value comes "
@@ -189,7 +200,7 @@ def value_company(processed: ModuleResult, fundamentals: ModuleResult,
         methods["peg"] = _method(None, "Needs positive earnings and growth",
                                  "not_applicable")
 
-    weights = assumptions["weights_financial" if financial else "weights"]
+    weights = used_values["weights_financial" if financial else "weights"]
     used = {n: w for n, w in weights.items() if methods[n]["value_per_share"]}
     total = sum(used.values())
     used = {n: round(w / total, 3) for n, w in used.items()} if total else {}
@@ -223,7 +234,8 @@ def value_company(processed: ModuleResult, fundamentals: ModuleResult,
             "fair_value_high": high,
             "margin_of_safety": round((blended["base"] - price) / blended["base"] * 100, 1),
         },
-        "assumptions": assumptions, "method_weights": used,
+        "assumptions": used_values, "assumption_sources": sources,
+        "one_off_gain_removed": one_off, "method_weights": used,
         "sensitivity": sensitivity, "cross_checks": cross_checks,
         "financial_period": period, "warnings": warnings,
         "coverage": {"available": len(used), "planned": len(weights)},

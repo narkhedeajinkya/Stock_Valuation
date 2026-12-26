@@ -143,6 +143,12 @@ def analyze_historical_valuation(processed: ModuleResult) -> ModuleResult:
     prices = processed.data["market_data"].get("historical_prices")
     if prices is None:
         return result("failed", errors=["No historical prices"])
+    statements = processed.data.get("financial_statements", {}).get("currency")
+    traded = (processed.data["market_data"].get("market_cap") or {}).get("unit")
+    if statements and traded and statements != traded:
+        return result("partial", data={"assessment": "insufficient_data"}, warnings=[
+            f"Statements are in {statements} and share prices in {traded}; "
+            "historical multiples cannot be calculated"])
 
     metrics = processed.data["metrics"]
     annual = {name: metrics.get(name, {}).get("annual", {}) for name in
@@ -177,8 +183,11 @@ def analyze_historical_valuation(processed: ModuleResult) -> ModuleResult:
     # EBITDA must be defined the same way in every year compared
     ebitda = annual["ebitda"]
     if ebitda:
-        status = ebitda[max(ebitda)].get("status")
-        same = {p: m for p, m in ebitda.items() if m.get("status") == status}
+        def kind(metric: dict) -> tuple:  # a converted figure keeps its formula
+            return metric.get("status"), metric.get("formula")
+
+        latest_kind = kind(ebitda[max(ebitda)])
+        same = {p: m for p, m in ebitda.items() if kind(m) == latest_kind}
         if len(same) < len(ebitda):
             warnings.append("Years with a differently defined EBITDA are left out")
         annual["ebitda"] = same

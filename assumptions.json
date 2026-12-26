@@ -3,10 +3,17 @@
   "wacc": {"bear": 0.13, "base": 0.12, "bull": 0.11},
   "terminal_growth": {"bear": 0.04, "base": 0.05, "bull": 0.06},
   "tax_rate": 0.25,
-  "capex_start": 0.11,
-  "capex_end": 0.09,
   "weights": {"dcf": 0.4, "pe": 0.3, "ev_ebitda": 0.3},
   "weights_financial": {"pe": 0.5, "pb": 0.5},
+  "stocks": {
+    "RELIANCE.NS": {
+      "growth": {"bear": 0.05, "base": 0.08, "bull": 0.10},
+      "wacc": {"bear": 0.13, "base": 0.12, "bull": 0.11},
+      "terminal_growth": {"bear": 0.04, "base": 0.05, "bull": 0.06},
+      "capex_start": 0.11,
+      "capex_end": 0.09
+    }
+  },
   "one_off_gains": {
     "RELIANCE.NS": {"2026-03-31": 89240000000}
   }

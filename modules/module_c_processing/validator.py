@@ -1,8 +1,11 @@
-"""Checks that flag suspicious data. Nothing is changed here."""
+"""Checks that flag suspicious data. Only unreliable operating income is removed."""
 from __future__ import annotations
 
 from datetime import date
 from typing import Any, Optional
+
+
+OPERATING_TOLERANCE = 0.10
 
 
 def _value(records: dict, name: str):
@@ -30,6 +33,22 @@ def check_free_cash_flow(periods: dict, label: str) -> list[str]:
             warnings.append(f"{label} {period}: reported free cash flow differs from "
                             "operating cash flow - capex")
     return warnings
+
+
+def drop_bad_operating_income(periods: dict, label: str) -> list[str]:
+    """EBIT adds other income to operating income, so operating income well above
+    EBIT points to costs missing from the provider's operating figure. It is
+    removed rather than shown."""
+    bad = []
+    for period, records in periods.items():
+        operating, ebit = _value(records, "operating_income"), _value(records, "ebit")
+        if None not in (operating, ebit) and operating - ebit > OPERATING_TOLERANCE * abs(ebit):
+            del records["operating_income"]
+            bad.append(period)
+    if not bad:
+        return []
+    return [f"{label}: operating income is far above EBIT, so it was treated as unreliable "
+            f"and left out ({', '.join(bad)})"]
 
 
 def check_gaps(periods: dict, label: str, max_days: int) -> list[str]:

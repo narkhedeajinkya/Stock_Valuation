@@ -1,7 +1,11 @@
 import pytest
 
+from modules.module_a_registry.models import StockRequest
+from modules.module_a_registry.registry import register_stock
+from modules.module_c_processing.processor import process_data
 from modules.module_e_financial_health.financial_health import analyze_financial_health
 from shared.schemas import ModuleResult
+from tests.test_processing import raw_data
 
 YEARS = ["2024-03-31", "2025-03-31"]
 VALUES = {
@@ -88,3 +92,16 @@ def test_no_balance_sheet_fails():
 
 def test_skipped_when_processing_failed():
     assert run(status="failed").status == "skipped"
+
+
+def test_no_inventory_line_counts_as_zero_only_for_service_sectors():
+    for sector, available in (("Technology", True), ("Energy", False)):
+        registry = register_stock(StockRequest("X", "NSE"),
+                                  lambda t: {"longName": "X", "sector": sector, "industry": "I"})
+        raw = raw_data()
+        for key in [k for k in raw if k.startswith("balance_sheet")]:
+            raw[key].loc["Current Assets"] = [300.0, 250.0]
+            raw[key].loc["Current Liabilities"] = [200.0, 180.0]
+        health = analyze_financial_health(
+            process_data(registry, ModuleResult("B", "completed", data=raw)))
+        assert (health.data["liquidity"]["quick_ratio"]["value"] is not None) is available

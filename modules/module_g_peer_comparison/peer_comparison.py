@@ -16,6 +16,8 @@ from typing import NamedTuple, Optional
 from shared.schemas import ModuleResult, utc_now
 
 MULTIPLES = ("pe", "pb", "ev_ebitda")
+# outside these, a multiple is more likely a data error than a valuation
+PLAUSIBLE = {"pe": (1.0, 500.0), "pb": (0.1, 100.0), "ev_ebitda": (1.0, 200.0)}
 METRICS = MULTIPLES + ("revenue_growth", "net_income_growth", "operating_margin",
                        "net_profit_margin", "roe", "roce", "debt_equity")
 MIN_PEERS = 3       # fewer than this is not a usable median
@@ -149,8 +151,27 @@ def compare_peers(target: Package, peers: list[Package]) -> ModuleResult:
         for package in everyone)
     cash_name = "cash_and_investments" if has_investments else "cash_and_equivalents"
 
+    for package in everyone:
+        figures = package.processed.data
+        reported = figures["financial_statements"]["currency"]
+        traded = (figures["market_data"].get("market_cap") or {}).get("unit")
+        if reported != traded:
+            warnings.append(f"{figures['company']['ticker']}: P/E, P/B and EV/EBITDA left "
+                            f"out, statements are in {reported} and price in {traded}")
+
     mine = profile(target, cash_name)
     others = [profile(package, cash_name) for package in candidates.values()]
+    for package in everyone:
+        label = package.processed.data["financial_statements"].get("mislabelled_currency")
+        if label:
+            warnings.append(f"{package.processed.data['company']['ticker']}: provider labels "
+                            f"the statements {label}; the figures were not converted")
+    for figures in (mine, *others):
+        for name, (low, high) in PLAUSIBLE.items():
+            if figures[name] is not None and not low <= figures[name] <= high:
+                warnings.append(f"{figures['ticker']}: {name} of {figures[name]} is "
+                                "implausible and was left out")
+                figures[name] = None
     mismatched = [p["ticker"] for p in others if p["financial"] != mine["financial"]]
     if mismatched:
         warnings.append(f"Left out, financial and non-financial companies are not "

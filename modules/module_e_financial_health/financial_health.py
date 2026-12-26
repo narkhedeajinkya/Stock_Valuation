@@ -24,6 +24,9 @@ NAMES = ("total_debt", "net_debt", "cash_and_equivalents", "cash_and_investments
          "interest_expense", "operating_cash_flow", "free_cash_flow")
 
 
+NO_INVENTORY_SECTORS = ("Technology", "Communication Services")
+
+
 def _unavailable(period: Optional[str], reason: str, unit: str = "RATIO") -> dict:
     return make_metric(None, unit, period, "unavailable", None, "none", notes=[reason])
 
@@ -58,7 +61,7 @@ class _Data:
 
     def reported(self, name: str) -> dict:
         record = self.series[name].get(self.end)
-        return record or _unavailable(self.end, f"{name} is missing", "INR")
+        return record or _unavailable(self.end, f"{name} is missing", self.currency)
 
     def ratio(self, top, bottom, formula: str, unit: str = "RATIO",
               scale: float = 1.0) -> dict:
@@ -107,6 +110,8 @@ def analyze_financial_health(processed: ModuleResult) -> ModuleResult:
         return result("failed", errors=["No annual balance sheet"])
     end = max(balance_dates)
     d = _Data(metrics, end)
+    currency = processed.data.get("financial_statements", {}).get("currency") or "INR"
+    d.currency = currency
     financial = processed.data["company"].get("sector") == "Financial Services"
     warnings: list[str] = []
 
@@ -119,9 +124,9 @@ def analyze_financial_health(processed: ModuleResult) -> ModuleResult:
 
     investments = d.get("cash_and_investments")
     if debt is None or investments is None:
-        adjusted = _unavailable(end, "Short-term investments not reported", "INR")
+        adjusted = _unavailable(end, "Short-term investments not reported", currency)
     else:
-        adjusted = _derived(debt - investments, "INR", end,
+        adjusted = _derived(debt - investments, currency, end,
                             "total_debt - cash_and_short_term_investments")
 
     interest = d.get("interest_expense")
@@ -154,6 +159,12 @@ def analyze_financial_health(processed: ModuleResult) -> ModuleResult:
     }
 
     current_assets, inventory = d.get("current_assets"), d.get("inventory")
+    # service companies may have no inventory line at all
+    no_stock = (processed.data["company"].get("sector") in NO_INVENTORY_SECTORS
+                and current_assets is not None
+                and not any(metrics.get("inventory", {}).get(b) for b in ("annual", "quarterly")))
+    if no_stock:
+        inventory = 0.0
     quick = None if None in (current_assets, inventory) else current_assets - inventory
     liquidity = {
         "current_ratio": industrial(d.ratio(current_assets, liabilities_now,
@@ -177,11 +188,15 @@ def analyze_financial_health(processed: ModuleResult) -> ModuleResult:
         revenue = d.get("revenue")
         if current_assets is not None and liabilities_now is not None:
             working_capital["net_working_capital"] = _derived(
-                current_assets - liabilities_now, "INR", end,
+                current_assets - liabilities_now, currency, end,
                 "current_assets - current_liabilities")
         for name in ("receivables", "inventory", "payables"):
             working_capital[f"{name}_days_of_sales"] = d.ratio(
-                d.get(name), revenue, f"{name} / revenue * 365", "DAYS", 365)
+                inventory if name == "inventory" else d.get(name), revenue,
+                f"{name} / revenue * 365", "DAYS", 365)
+        if no_stock:
+            working_capital["inventory_days_of_sales"]["notes"] = [
+                "No inventory is reported; treated as zero"]
 
     core = {"roe": returns["roe"], "roa": returns["roa"],
             "operating_cash_flow": cash_flow["operating_cash_flow"]}

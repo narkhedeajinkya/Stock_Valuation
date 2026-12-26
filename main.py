@@ -163,6 +163,10 @@ def show_valuation(data) -> None:
         for key in ("strict_net_debt", "operating_profit_only"):
             if key in data["sensitivity"]:
                 print(f"  DCF with {key}: {data['sensitivity'][key]:,}")
+    print("  Assumptions used:")
+    for name, source in data["assumption_sources"].items():
+        if not name.startswith("weights"):
+            print(f"    {name:<18}{str(data['assumptions'][name]):<45}{source}")
     for name, check in data["cross_checks"].items():
         print(f"  Cross-check {name}: {check['value_per_share']:,.0f} "
               f"(multiple {check['multiple']})")
